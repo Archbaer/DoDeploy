@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"analyze","status":"error","diagnostics":[{"code":"provider.unknown","stage":"input","severity":"error","message":"unknown provider: digitalocean (expected aws|gcp|azure)"}],"recommendations":[],"files":[],"deferred":[]}

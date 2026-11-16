@@ -1,0 +1,1200 @@
+[
+  {
+    "id": "analyze-web-db-redis-aws",
+    "args": ["analyze", "tests/compose/fixtures/web-db-redis.yaml", "--provider", "aws", "--json"]
+  },
+  {
+    "id": "analyze-web-db-redis-gcp",
+    "args": ["analyze", "tests/compose/fixtures/web-db-redis.yaml", "--provider", "gcp", "--json"]
+  },
+  {
+    "id": "analyze-frontend-api-db-azure",
+    "args": [
+      "analyze",
+      "tests/compose/fixtures/frontend-api-db.yaml",
+      "--provider",
+      "azure",
+      "--json"
+    ]
+  },
+  {
+    "id": "analyze-anchors-profiles-aws",
+    "args": [
+      "analyze",
+      "tests/compose/fixtures/anchors-profiles.yaml",
+      "--provider",
+      "aws",
+      "--json"
+    ]
+  },
+  {
+    "id": "analyze-edge-port-forms-aws",
+    "args": [
+      "analyze",
+      "tests/compose/fixtures/edge/port-forms.yaml",
+      "--provider",
+      "aws",
+      "--json"
+    ]
+  },
+  {
+    "id": "analyze-missing-file",
+    "args": ["analyze", "missing-compose.yaml", "--json"]
+  },
+  {
+    "id": "analyze-invalid-shape",
+    "args": ["analyze", "tests/compose/fixtures/invalid-shape.yaml", "--json"]
+  },
+  {
+    "id": "analyze-bad-yaml",
+    "args": ["analyze", "tests/compose/fixtures/bad-yaml.yaml", "--json"],
+    "normalize": "yaml-parse-error"
+  },
+  {
+    "id": "analyze-unknown-provider",
+    "args": [
+      "analyze",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "digitalocean",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-web-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-db-redis-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-db-redis.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-frontend-api-db-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/frontend-api-db.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "cheapest",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-service-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-service.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "production",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-only-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-only.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "cheapest",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-missing-file",
+    "args": [
+      "generate",
+      "missing-compose.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-invalid-shape",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/invalid-shape.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-unknown-provider",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "digitalocean",
+      "--json",
+      "--no-interview"
+    ]
+  },
+  {
+    "id": "generate-unknown-budget",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "unlimited",
+      "--json",
+      "--no-interview"
+    ]
+  },
+  {
+    "id": "generate-malformed-usage",
+    "args": ["generate", "--json", "--budget"]
+  },
+  {
+    "id": "generate-interview-json-unsupported",
+    "args": ["generate", "--json"]
+  },
+  {
+    "id": "generate-single-web-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-web-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-web.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-worker-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-worker.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-worker-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-worker.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-worker-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-worker.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-postgres-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-postgres.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-postgres-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-postgres.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-postgres-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-postgres.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-mysql-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-mysql.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-mysql-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-mysql.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-mysql-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-mysql.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-db-redis-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-db-redis.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-web-db-redis-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/web-db-redis.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-frontend-api-db-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/frontend-api-db.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-frontend-api-db-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/frontend-api-db.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-api-worker-db-cache-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/api-worker-db-cache.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-api-worker-db-cache-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/api-worker-db-cache.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-api-worker-db-cache-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/api-worker-db-cache.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-web-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-web.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-web-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-web.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-web-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-web.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-volume-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-volume.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-volume-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-volume.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-single-volume-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/single-volume.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-stateful-volume-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/stateful-volume.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-stateful-volume-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/stateful-volume.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-stateful-volume-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/stateful-volume.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-network-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-network.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-network-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-network.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-network-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-network.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-only-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-only.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-only-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-only.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-and-image-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-and-image.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-and-image-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-and-image.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-build-and-image-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/build-and-image.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-runtime-options-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/runtime-options.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-runtime-options-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/runtime-options.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-runtime-options-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/runtime-options.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-anchors-profiles-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/anchors-profiles.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-anchors-profiles-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/anchors-profiles.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-anchors-profiles-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/anchors-profiles.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multiple-datastores-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multiple-datastores.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multiple-datastores-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multiple-datastores.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multiple-datastores-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multiple-datastores.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-mongodb-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/mongodb.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-mongodb-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/mongodb.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-mongodb-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/mongodb.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-wordpress-mysql-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/wordpress-mysql.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-wordpress-mysql-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/wordpress-mysql.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-wordpress-mysql-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/wordpress-mysql.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-one-shot-job-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/one-shot-job.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-one-shot-job-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/one-shot-job.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-one-shot-job-azure",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/one-shot-job.yaml",
+      "--provider",
+      "azure",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-service-aws",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-service.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-multi-service-gcp",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/multi-service.yaml",
+      "--provider",
+      "gcp",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-invalid-port",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/edge/invalid-port.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-invalid-sizing",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/edge/sizing.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  },
+  {
+    "id": "generate-label-collision",
+    "args": [
+      "generate",
+      "tests/compose/fixtures/edge/label-collision.yaml",
+      "--provider",
+      "aws",
+      "--budget",
+      "balanced",
+      "--name",
+      "demo",
+      "--no-interview",
+      "--out",
+      "{out}",
+      "--json"
+    ]
+  }
+]
