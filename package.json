@@ -50,7 +50,10 @@
     "ci": "npm run check:versions && npm run check:engines && npm run lint && npm run typecheck && npm run test:coverage && npm run build",
     "prepublishOnly": "npm run ci",
     "check:engines": "node scripts/check-engines.mjs",
-    "test:terraform": "DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.ts"
+    "test:terraform": "DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.ts",
+    "test:golden": "node scripts/golden-parity.mjs --runner ts",
+    "test:golden:rust": "node scripts/golden-parity.mjs --runner rust",
+    "bench": "node scripts/bench.mjs"
   },
   "dependencies": {
     "@clack/prompts": "1.8.1",
