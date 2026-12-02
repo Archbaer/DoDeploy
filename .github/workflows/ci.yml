@@ -101,6 +101,58 @@ jobs:
             /tmp/dodeploy-*
           if-no-files-found: warn
 
+  rust:
+    name: Rust · Lint · Test · Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Format check
+        run: cargo fmt --check
+        working-directory: rust
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust
+
+      - name: Test (locked)
+        run: cargo test --locked
+        working-directory: rust
+
+      - name: Build release (locked)
+        run: cargo build --release --locked
+        working-directory: rust
+
+      - name: Golden parity (Rust runner)
+        run: node scripts/golden-parity.mjs --runner rust
+
+  rust-security:
+    name: Rust · Security & licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Check advisories, bans, sources, licenses
+        run: cargo deny check advisories bans sources licenses
+        working-directory: rust
+
   scan:
     name: OSV vulnerability scan
     runs-on: ubuntu-latest
@@ -112,5 +164,6 @@ jobs:
         with:
           scan-args: |-
             --lockfile=package-lock.json
+            --lockfile=rust/Cargo.lock
             --recursive
             ./
