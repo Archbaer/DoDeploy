@@ -1,90 +1,182 @@
 # DoDeploy
 
-**From Docker Compose to cloud infrastructure you can review and own.**
+Turn a `docker-compose.yaml` into reviewable Terraform for AWS, GCP, or Azure — locally; when there is no Compose file, use the interview or pass a ProjectIR spec.
 
 [![CI](https://github.com/Archbaer/DoDeploy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Archbaer/DoDeploy/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@archbaer/dodeploy)](https://www.npmjs.com/package/@archbaer/dodeploy)
 [![License](https://img.shields.io/github/license/Archbaer/DoDeploy)](LICENSE)
 
-DoDeploy reads a `docker-compose.yaml`, recommends cloud services, and creates
-editable Terraform for **AWS, GCP, or Azure**. No Compose file? Use the guided
-interview to describe your app instead.
+DoDeploy reads Compose, recommends managed cloud services with rationale and cost tiers, and writes editable Terraform HCL. It runs locally: no cloud API calls, no credentials required to analyze or generate, and no provisioning. Generated files are a starter to review; unfinished work is marked with `TODO(dodeploy)` comments and reported as `deferred`.
 
-Analysis and generation run locally. DoDeploy does not call cloud APIs or provision
-resources. It marks unfinished setup in the output so you can review it before deploy.
+## Architecture
 
-## See it in action
+```mermaid
+flowchart LR
+  C[docker-compose.yaml] --> N[Parse · validate · normalize]
+  SPEC[ProjectIR spec<br/>--spec file or -] --> IR[Project IR]
+  Q[Interview<br/>TTY cliclack or NDJSON] --> IR
+  N --> IR
+  CAP[capabilities manifest] --> MCP[MCP server / CLI]
+  MCP --> IR
+  IR --> RULES[Provider rules + recommendations]
+  RULES --> RENDER[Render HCL + diagnostics]
+  RENDER --> OUT[Write .tf fileset<br/>or preview only]
+  RENDER --> DEF[deferred TODO items]
+  OUT --> JSON[one-line JSON envelope<br/>schemaVersion 1.0]
+  DEF --> JSON
+```
 
-### Understand your Compose file
+## Core flows
 
-Get service recommendations with rationale and relative cost tiers.
+### Compose → Terraform
 
-![DoDeploy analyze command recommending AWS services for a Compose app](docs/images/cli-analyze.png)
+```mermaid
+flowchart LR
+  Y[Compose YAML] --> P[Parse + validate]
+  P --> N[Normalize services, ports, env, secrets, datastores, volumes, dependencies]
+  N --> I[ProjectIR + derived network rules]
+  I --> R[Provider recommendations]
+  R --> H[Render providers.tf variables.tf network.tf compute.tf data.tf outputs.tf]
+  H --> W[Write to dodeploy-infra/ or preview without writing]
+  W --> T[Terraform fmt / init / plan — review before apply]
+```
 
-### Describe an app interactively
+### Agent one-shot: spec, preview, MCP
 
-Choose a provider and budget, then add services, ports, datastores, and storage needs.
+```mermaid
+flowchart LR
+  A[capabilities or MCP tools/list] --> B[analyze --json / read recommendations]
+  B --> S[generate --spec spec.json --preview --json]
+  S --> V{Review preview, diagnostics, deferred}
+  V -->|accept| W[generate --spec spec.json --out dodeploy-infra --json]
+  V -->|change| S
+  W --> TF[Generate only; user runs terraform plan/apply]
+```
 
-![DoDeploy interactive interview collecting provider, budget, and service requirements](docs/images/cli-interview.svg)
+The Rust CLI adds `capabilities`, `--spec`, `--preview`, `--protocol ndjson`, and an `mcp` stdio JSON-RPC server. MCP `dodeploy_generate` previews by default and writes only when `out` is supplied (unless `preview: true`). Interview protocols and the MCP surface are documented in [Agent guide](docs/agent-guide.md) and [Interview](docs/interview.md).
 
-### Generate Terraform to review
+### Explanatory interview
 
-DoDeploy writes a six-file Terraform starter and reports anything left for you to configure.
+```mermaid
+flowchart LR
+  G[dodeploy generate] --> M{Mode}
+  M -->|TTY stdin| H[cliclack prompts<br/>prints why + details]
+  M -->|--protocol ndjson| P[question / answer / error / result line events]
+  H --> IR[ProjectIR]
+  P --> IR
+  IR --> R[Rules → render → write]
+```
 
-![DoDeploy generate command writing Terraform files and reporting deferred setup](docs/images/cli-generate.svg)
+Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain interview fails with `interview.tty_required`; plain `--json` with an interview fails with `interview.json_unsupported` (preserving the TypeScript contract). Use `--no-interview`, `--spec`, or `--protocol ndjson` for automation.
+
+## Stack and status
+
+| Area | State | Notes |
+| --- | --- | --- |
+| TypeScript CLI (`@archbaer/dodeploy` 0.3.2) | Shipped | Currently npm-published. Commands: `analyze`, `generate`, `doctor`; Clack TTY interview; HCL renderers. Still present as the parity oracle. |
+| Rust CLI (`rust/`) | Parity phase, not cut over | Commands: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`. Functionally parity-complete for non-interview commands; adds spec/preview, capability manifest, NDJSON interview, MCP. 78 shared golden cases pass against TS and Rust; 56 Rust tests. |
+| Rust distribution | Pending release | `release-rust.yml`, `install.sh`, and Homebrew formula template exist. TypeScript npm release remains the shipped path until Rust is published and cut over. macOS signing/notarization is not wired; Homebrew tap updates require `HOMEBREW_TAP_TOKEN` (otherwise the formula stays a release asset). |
+| Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
+| Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
+
+**Stack:** Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Rust 2024: `clap`, `cliclack`, `serde`, `indexmap`, `serde_yaml_ng`; synchronous stdio MCP server with no async runtime. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
 ## Quick start
+
+### Current npm CLI (TypeScript, v0.3.2)
 
 Requires Node.js 22.12 or later.
 
 ```bash
 npx @archbaer/dodeploy doctor docker-compose.yaml
 npx @archbaer/dodeploy analyze docker-compose.yaml --provider aws
-npx @archbaer/dodeploy generate docker-compose.yaml --provider aws
+npx @archbaer/dodeploy generate docker-compose.yaml --provider aws --no-interview
 cd dodeploy-infra && terraform init && terraform plan
 ```
 
-To start without a Compose file, run `npx @archbaer/dodeploy generate` and follow
-the interview. To run without prompts, pass a Compose file and `--no-interview`.
+`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview: `npx @archbaer/dodeploy generate`. The published TypeScript CLI does not expose `capabilities`, `--spec`, `--preview`, `--protocol`, or `mcp`.
+
+### Rust from source (parity phase)
+
+Requires a stable Rust toolchain.
+
+```bash
+(cd rust && cargo build --release --locked)
+rust/target/release/dodeploy capabilities --json
+rust/target/release/dodeploy analyze docker-compose.yaml --provider aws --json
+rust/target/release/dodeploy generate docker-compose.yaml --provider aws --budget balanced --no-interview
+```
+
+### Rust release installer and Homebrew (pending release/cutover)
+
+The release workflow and installer assume a GitHub Release tagged `v<version>` containing `dodeploy-v<version>-<target>.tar.gz`, `SHA256SUMS`, and `dodeploy.rb`. No Rust release is claimed as complete yet; do not rely on these until Rust assets are published and cut over.
+
+```bash
+# POSIX installer: macOS arm64/x86_64 and Linux musl x86_64/aarch64.
+# Verifies SHA-256, installs to ~/.local/bin by default, never invokes sudo.
+curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh | sh
+
+# Homebrew: only after the formula is published to Archbaer/homebrew-tap
+# (the workflow updates the tap when HOMEBREW_TAP_TOKEN is configured; otherwise
+# copy dodeploy.rb from the GitHub Release).
+brew tap archbaer/tap
+brew install dodeploy
+```
+
+macOS Developer ID signing/notarization and Linux binary signing are not implemented. Integrity currently relies on checksums, GitHub artifact attestations, and release provenance. See [Install](docs/install.md).
 
 ## What it generates
 
-`generate` writes `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`,
-`data.tf`, and `outputs.tf` to `dodeploy-infra/` by default. Current mappings include:
+By default `generate` writes six files to `dodeploy-infra/`: `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`, `data.tf`, and `outputs.tf`. AWS additionally emits `ec2.tf` or `apprunner.tf` when those targets are used. Preview mode renders the same map without creating the output directory.
 
 | Workload | AWS | GCP | Azure |
-|---|---|---|---|
-| Stateless containers | ECS Fargate + ALB | Cloud Run | Container Apps |
-| Postgres / MySQL | RDS | Cloud SQL | Flexible Server |
+| --- | --- | --- | --- |
+| Stateless containers / workers / cron | ECS Fargate + ALB; EC2 single box; App Runner (web + pushed ECR image) | Cloud Run services and jobs | Container Apps |
+| Postgres / MySQL | RDS (private) | Cloud SQL (private IP) | Flexible Server (firewall/VNet manual TODO) |
 | Redis | ElastiCache | Memorystore | Azure Cache for Redis |
-| Object storage | S3 | GCS | Storage containers |
+| MongoDB | DocumentDB | Deferred (no native managed service) | Deferred (Cosmos DB) |
+| Object storage | S3 + public access block | GCS + uniform access | Storage account + private containers |
+| Stateful workloads, persistent volumes | Deferred TODOs | Deferred TODOs | Deferred TODOs |
 
-Review generated Terraform before applying. Stateful VM workloads, persistent
-volume mounts, secret injection, and some network configuration still need manual
-work. DoDeploy reports these as diagnostics or `TODO(dodeploy)` comments; a service
-recommendation does not mean every runtime detail is implemented.
+A recommendation (for example ECR, Secrets Manager, EFS, Cloud CDN, Azure Files) does not imply the renderer emits every resource. See [Providers](docs/providers.md) and [Generated Terraform](docs/generated-terraform.md) for exact mappings and limitations.
 
-## How it works
+## Technical decisions
 
-1. Parse and validate Compose YAML.
-2. Normalize services into a cloud-neutral model.
-3. Apply provider rules and explain recommendations.
-4. Render Terraform files, diagnostics, and deferred-work notes.
+| Decision | Reason |
+| --- | --- |
+| Compose → cloud-neutral ProjectIR → provider renderers | Rules and HCL stay testable and provider-specific limits stay explicit |
+| Local-only generation | No cloud credentials or API calls; review happens before `terraform apply` |
+| JSON envelope `schemaVersion: "1.0"` with stable diagnostic `code`/`stage` | Scripts and agents parse one contract; exit 0 success/deferred, 1 error |
+| Frozen TypeScript golden corpus (78 cases) | Rust rewrite is checked byte-for-byte against the TS oracle for stdout, stderr, exit, and generated files |
+| Explicit `TODO(dodeploy)` lines and `deferred` array | Unimplemented runtime details stay visible; `generate` reports `status: "deferred"` |
+| Spec + preview before write; MCP preview by default | Agent workflows can inspect output without mutating disk |
+| Exact npm dependency versions and lockfile-only Rust builds | Reproducible CI and release artifacts |
 
-CI runs Terraform formatting, initialization, and validation checks for AWS, GCP,
-and Azure. These checks validate generated configuration; they do not deploy it.
+## Security invariants
 
-## Development
+- DoDeploy does not call cloud APIs, read cloud credentials, or apply Terraform.
+- Generated environment blocks omit keys heuristically detected as secrets (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`); they emit `TODO(dodeploy)` injection notes instead.
+- `db_password` is a required sensitive Terraform variable with no default. AWS RDS is `publicly_accessible = false` and GCP Cloud SQL disables public IPv4; Azure Flexible Server firewall/VNet integration remains a manual TODO.
+- Generated object storage uses private-oriented defaults: S3 public access block, GCS uniform bucket-level access, Azure private containers (no public IAM policy is added).
+- Release installers verify SHA-256 before extracting and never invoke `sudo`; CI runs OSV, `cargo-deny`, and npm audit gates.
+- Gaps: many developer/runtime items are still TODO; stateful, mounts, secrets, some networking, and image builds are not production-ready.
 
-```bash
-npm ci
-npm run dev -- --help
-npm run ci
-npm run test:terraform
-```
+## Docs
 
-Built with Node.js, TypeScript, Commander, Clack, Zod, Terraform HCL renderers,
-Vitest, and Biome.
+- [Docs index](docs/README.md)
+- [Install](docs/install.md)
+- [CLI reference](docs/cli-reference.md)
+- [Agent guide (spec, preview, NDJSON, MCP)](docs/agent-guide.md)
+- [Interview and protocols](docs/interview.md)
+- [Providers and rule mappings](docs/providers.md)
+- [Generated Terraform](docs/generated-terraform.md)
+- [Architecture](docs/architecture.md)
+- [Testing and golden parity](docs/testing.md)
+- [Local development](docs/local-development.md)
+- [Security model](docs/security.md)
+- [CI and releases](docs/ci.md)
+- [Rust rewrite plan](docs/rust-rewrite-plan.md)
+- [CLI/interview/Terraform evaluation plan](docs/ai-cli-evaluation.md)
 
 ## License
 
