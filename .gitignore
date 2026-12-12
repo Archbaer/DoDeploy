@@ -13,3 +13,5 @@ docs/superpowers/
 
 *.md
 !README.md
+!docs/*.md
+rust/target/
