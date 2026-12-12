@@ -2,6 +2,8 @@ use crate::ir::{
     ComputeKind, ComputeUnit, Datastore, DatastoreEngine, Diagnostic, DiagnosticStage, Healthcheck,
     Meta, NetworkIR, Port, ProjectIR, Protocol, Source, StorageKind, StorageNode,
 };
+use std::net::Ipv6Addr;
+
 use indexmap::{IndexMap, IndexSet};
 use yaml_serde::{Mapping, Number, Value};
 
@@ -9,6 +11,11 @@ const MIN_STRING: &str = "Too small: expected string to have >=1 characters";
 const MIN_ONE: &str = "Too small: expected number to be >=1";
 const MAX_PORT: &str = "Too big: expected number to be <=65535";
 const POSITIVE: &str = "Too small: expected number to be >0";
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+const MIN_SAFE_INTEGER: f64 = -9_007_199_254_740_991.0;
+const SAFE_INTEGER_TOO_BIG: &str = "Too big: expected int to be <=9007199254740991";
+const SAFE_INTEGER_TOO_SMALL: &str = "Too small: expected int to be >=-9007199254740991";
+const MAX_U32: f64 = 4_294_967_295.0;
 
 pub struct Normalized {
     pub ir: ProjectIR,
@@ -77,16 +84,24 @@ fn child(path: &[String], key: &str) -> Vec<String> {
     next
 }
 
+fn non_finite_label(value: f64) -> Option<&'static str> {
+    if value.is_nan() {
+        Some("NaN")
+    } else if value == f64::INFINITY {
+        Some("Infinity")
+    } else if value == f64::NEG_INFINITY {
+        Some("-Infinity")
+    } else {
+        None
+    }
+}
+
 fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
         Value::Number(number) => {
-            if number.as_f64().is_some_and(f64::is_nan) {
-                "NaN"
-            } else {
-                "number"
-            }
+            non_finite_label(number.as_f64().unwrap_or(f64::NAN)).unwrap_or("number")
         }
         Value::String(_) => "string",
         Value::Sequence(_) => "array",
@@ -108,8 +123,11 @@ fn expect_string(value: &Value) -> Result<String, String> {
 fn expect_number(value: &Value) -> Result<f64, String> {
     match value {
         Value::Number(number) => match number.as_f64() {
-            Some(number) if !number.is_nan() => Ok(number),
-            Some(_) => Err("Invalid input: expected number, received NaN".to_string()),
+            Some(number) if number.is_finite() => Ok(number),
+            Some(number) => Err(format!(
+                "Invalid input: expected number, received {}",
+                non_finite_label(number).unwrap_or("number")
+            )),
             None => Err(format!(
                 "Invalid input: expected number, received {}",
                 type_name(value)
@@ -124,7 +142,7 @@ fn expect_number(value: &Value) -> Result<f64, String> {
 
 fn number_value(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(number) => number.as_f64().filter(|value| !value.is_nan()),
+        Value::Number(number) => number.as_f64().filter(|value| value.is_finite()),
         _ => None,
     }
 }
@@ -134,45 +152,126 @@ fn key_to_string(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         Value::Bool(flag) => Some(flag.to_string()),
         Value::Number(number) => Some(number_to_js_string(number)),
-        Value::Null => Some("null".to_string()),
+        Value::Null => Some(String::new()),
         _ => None,
     }
 }
 
 fn number_to_js_string(number: &Number) -> String {
-    if let Some(value) = number.as_i64() {
-        value.to_string()
-    } else if let Some(value) = number.as_u64() {
-        value.to_string()
-    } else {
-        f64_to_js_string(number.as_f64().unwrap_or(f64::NAN))
-    }
+    f64_to_js_string(number.as_f64().unwrap_or(f64::NAN))
 }
 
 fn f64_to_js_string(value: f64) -> String {
     if value.is_nan() {
-        "NaN".to_string()
-    } else if value == f64::INFINITY {
-        "Infinity".to_string()
-    } else if value == f64::NEG_INFINITY {
-        "-Infinity".to_string()
-    } else if value == 0.0 {
-        "0".to_string()
-    } else if is_js_integer(value) && value.abs() < 1e21 {
-        format!("{value:.0}")
-    } else {
-        value.to_string()
+        return "NaN".to_string();
     }
+    if value == f64::INFINITY {
+        return "Infinity".to_string();
+    }
+    if value == f64::NEG_INFINITY {
+        return "-Infinity".to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let absolute = value.abs();
+    let exponential = format!("{absolute:e}");
+    let (mantissa, exponent_text) = exponential
+        .split_once('e')
+        .expect("exponential float formatting contains an exponent");
+    let digits: String = mantissa
+        .chars()
+        .filter(|character| *character != '.')
+        .collect();
+    let exponent: i32 = exponent_text.parse().expect("valid float exponent");
+    let digit_count = digits.len() as i32;
+    let point_position = exponent + 1;
+    let body = if digit_count <= point_position && point_position <= 21 {
+        let mut text = digits;
+        text.extend(std::iter::repeat_n(
+            '0',
+            (point_position - digit_count) as usize,
+        ));
+        text
+    } else if 0 < point_position && point_position <= 21 {
+        let split = point_position as usize;
+        format!("{}.{}", &digits[..split], &digits[split..])
+    } else if -6 < point_position && point_position <= 0 {
+        let zeros = (-point_position) as usize;
+        format!("0.{}{}", "0".repeat(zeros), digits)
+    } else {
+        let exponent_sign = if exponent >= 0 { "+" } else { "-" };
+        let exponent_absolute = exponent.abs();
+        if digits.len() == 1 {
+            format!("{}e{}{}", digits, exponent_sign, exponent_absolute)
+        } else {
+            format!(
+                "{}.{}e{}{}",
+                &digits[..1],
+                &digits[1..],
+                exponent_sign,
+                exponent_absolute
+            )
+        }
+    };
+    format!("{sign}{body}")
 }
 
 fn value_to_js_string(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number_to_js_string(number)),
+        Value::Number(number) => {
+            let numeric = number.as_f64()?;
+            if numeric.is_finite() {
+                Some(f64_to_js_string(numeric))
+            } else {
+                None
+            }
+        }
         Value::Bool(flag) => Some(flag.to_string()),
         Value::Null => Some(String::new()),
         _ => None,
     }
+}
+
+fn js_object_key_is_index(key: &str) -> Option<u32> {
+    if key.is_empty() || key.len() > 10 {
+        return None;
+    }
+    if key.len() > 1 && key.starts_with('0') {
+        return None;
+    }
+    if !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: u64 = key.parse().ok()?;
+    if value <= 4_294_967_294 {
+        Some(value as u32)
+    } else {
+        None
+    }
+}
+
+fn reorder_js_keys(map: IndexMap<String, String>) -> IndexMap<String, String> {
+    let mut indexed = Vec::new();
+    let mut others = Vec::new();
+    for (key, value) in map {
+        if let Some(index) = js_object_key_is_index(&key) {
+            indexed.push((index, key, value));
+        } else {
+            others.push((key, value));
+        }
+    }
+    indexed.sort_by_key(|(index, _, _)| *index);
+    let mut ordered = IndexMap::with_capacity(indexed.len() + others.len());
+    for (_, key, value) in indexed {
+        ordered.insert(key, value);
+    }
+    for (key, value) in others {
+        ordered.insert(key, value);
+    }
+    ordered
 }
 
 struct ComposeFile {
@@ -483,11 +582,20 @@ fn validate_build(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Op
                     Value::Mapping(args_map) => {
                         for (key, value) in args_map {
                             let scalar = match value {
-                                Value::String(_) | Value::Null => true,
-                                Value::Number(number) => !number.as_f64().is_some_and(f64::is_nan),
+                                Value::String(_) | Value::Null | Value::Bool(_) => true,
+                                Value::Number(number) => {
+                                    number.as_f64().is_some_and(f64::is_finite)
+                                }
                                 _ => false,
                             };
                             if key_to_string(key).is_none() || !scalar {
+                                valid = false;
+                            }
+                        }
+                    }
+                    Value::Sequence(sequence) => {
+                        for item in sequence {
+                            if !matches!(item, Value::String(_)) {
                                 valid = false;
                             }
                         }
@@ -496,7 +604,9 @@ fn validate_build(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Op
                 }
             }
             if valid {
-                Some(BuildSpec { context })
+                Some(BuildSpec {
+                    context: Some(context.unwrap_or_else(|| ".".to_string())),
+                })
             } else {
                 issues.push(Issue::new(&build_path, "Invalid input"));
                 None
@@ -531,7 +641,7 @@ fn validate_ports(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Ve
             Value::String(text) => ports.push(ComposePort::Short(text.clone())),
             Value::Number(number) => {
                 let numeric = number.as_f64().unwrap_or(f64::NAN);
-                if numeric.is_nan() {
+                if !numeric.is_finite() {
                     issues.push(Issue::new(&item_path, "Invalid input"));
                 } else {
                     ports.push(ComposePort::Short(number_to_js_string(number)));
@@ -543,12 +653,18 @@ fn validate_ports(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Ve
                     issues.push(Issue::new(&item_path, "Invalid input"));
                     continue;
                 };
+                let target_path = child(&item_path, "target");
+                if target > MAX_SAFE_INTEGER {
+                    issues.push(Issue::new(&target_path, SAFE_INTEGER_TOO_BIG));
+                } else if target < MIN_SAFE_INTEGER {
+                    issues.push(Issue::new(&target_path, SAFE_INTEGER_TOO_SMALL));
+                }
                 if target < 1.0 {
-                    issues.push(Issue::new(&child(&item_path, "target"), MIN_ONE));
+                    issues.push(Issue::new(&target_path, MIN_ONE));
                     continue;
                 }
                 if target > 65535.0 {
-                    issues.push(Issue::new(&child(&item_path, "target"), MAX_PORT));
+                    issues.push(Issue::new(&target_path, MAX_PORT));
                     continue;
                 }
                 let mut valid = true;
@@ -558,7 +674,7 @@ fn validate_ports(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Ve
                         Value::String(text) => published = Some(Published::Str(text.clone())),
                         Value::Number(number) => {
                             let numeric = number.as_f64().unwrap_or(f64::NAN);
-                            if numeric.is_nan() {
+                            if !numeric.is_finite() {
                                 valid = false;
                             } else {
                                 published = Some(Published::Num(numeric));
@@ -577,7 +693,7 @@ fn validate_ports(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Ve
                 let mut host_ip = None;
                 if let Some(value) = mapping.get("host_ip") {
                     match value {
-                        Value::String(text) => host_ip = Some(text.clone()),
+                        Value::String(text) => host_ip = Some(text.trim().to_string()),
                         _ => valid = false,
                     }
                 }
@@ -637,7 +753,7 @@ fn validate_environment(
             return IndexMap::new();
         }
     }
-    environment
+    reorder_js_keys(environment)
 }
 
 fn validate_volumes(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> Vec<ComposeVolume> {
@@ -816,10 +932,22 @@ fn validate_healthcheck(
                         &retry_path,
                         "Invalid input: expected int, received number",
                     ));
-                } else if number < 1.0 {
-                    issues.push(Issue::new(&retry_path, MIN_ONE));
                 } else {
-                    retries = Some(number);
+                    let mut valid_retries = true;
+                    if number > MAX_SAFE_INTEGER {
+                        issues.push(Issue::new(&retry_path, SAFE_INTEGER_TOO_BIG));
+                        valid_retries = false;
+                    } else if number < MIN_SAFE_INTEGER {
+                        issues.push(Issue::new(&retry_path, SAFE_INTEGER_TOO_SMALL));
+                        valid_retries = false;
+                    }
+                    if number < 1.0 {
+                        issues.push(Issue::new(&retry_path, MIN_ONE));
+                        valid_retries = false;
+                    }
+                    if valid_retries {
+                        retries = Some(number);
+                    }
                 }
             }
         }
@@ -961,7 +1089,7 @@ fn validate_deploy(path: &[String], value: &Value, issues: &mut Vec<Issue>) -> O
             Value::String(text) => cpus = Some(CpuValue::Str(text.clone())),
             Value::Number(number) => {
                 let numeric = number.as_f64().unwrap_or(f64::NAN);
-                if numeric.is_nan() {
+                if !numeric.is_finite() {
                     issues.push(Issue::new(&cpus_path, "Invalid input"));
                 } else {
                     cpus = Some(CpuValue::Num(numeric));
@@ -1258,11 +1386,17 @@ fn to_port(
                 Published::Num(number) => *number,
             });
             let valid_host = published.is_some_and(is_js_integer);
-            let restricted = host_ip
-                .as_deref()
-                .is_some_and(|ip| !is_wildcard_host_ip(ip));
+            let host_ip = host_ip.as_deref().map(|ip| {
+                let trimmed = ip.trim();
+                if trimmed.eq_ignore_ascii_case("localhost") {
+                    "localhost"
+                } else {
+                    trimmed
+                }
+            });
+            let restricted = host_ip.is_some_and(|ip| !is_wildcard_host_ip(ip));
             if restricted && valid_host {
-                restrict(host_ip.as_deref().unwrap_or(""), diagnostics);
+                restrict(host_ip.unwrap_or(""), diagnostics);
             }
             Some(RawPort {
                 container: f64::from(*target),
@@ -1276,7 +1410,7 @@ fn to_port(
             })
         }
         ComposePort::Short(text) => {
-            let mut raw = text.clone();
+            let mut raw = text.trim().to_string();
             if raw.contains('-') {
                 diagnostics.push(Diagnostic::warning(
                     DiagnosticStage::Normalize,
@@ -1334,18 +1468,24 @@ fn to_port(
 }
 
 fn is_wildcard_host_ip(ip: &str) -> bool {
-    ip == "0.0.0.0" || ip == "::" || ip == "[::]"
+    let trimmed = ip.trim();
+    if trimmed == "0.0.0.0" {
+        return true;
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    inner
+        .parse::<Ipv6Addr>()
+        .map(|address| address.is_unspecified())
+        .unwrap_or(false)
 }
 
 fn split_leading_host_ip(raw: &str) -> Option<(String, &str)> {
     if let Some(rest) = raw.strip_prefix('[') {
         let close = rest.find(']')?;
-        let inside = &rest[..close];
-        if inside.is_empty()
-            || !inside
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b':')
-        {
+        if close == 0 {
             return None;
         }
         let end = close + 2;
@@ -1354,8 +1494,9 @@ fn split_leading_host_ip(raw: &str) -> Option<(String, &str)> {
         }
         return None;
     }
-    if let Some(rest) = raw.strip_prefix("localhost:") {
-        return Some(("localhost".to_string(), rest));
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 10 && bytes[..9].eq_ignore_ascii_case(b"localhost") && bytes[9] == b':' {
+        return Some(("localhost".to_string(), &raw[10..]));
     }
     let bytes = raw.as_bytes();
     let mut index = 0;
@@ -1496,9 +1637,7 @@ fn js_to_number(raw: &str) -> f64 {
             if digits.is_empty() || !digits.chars().all(|ch| ch.is_digit(radix)) {
                 return f64::NAN;
             }
-            return u64::from_str_radix(digits, radix)
-                .map(|value| value as f64)
-                .unwrap_or(f64::NAN);
+            return parse_radix_f64(digits, radix);
         }
     }
     if !is_js_decimal_literal(trimmed) {
@@ -1517,6 +1656,30 @@ fn js_to_number(raw: &str) -> f64 {
         }
     }
     normalized.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+fn parse_radix_f64(digits: &str, radix: u32) -> f64 {
+    let mut exact: Option<u128> = Some(0);
+    for character in digits.chars() {
+        let digit = character.to_digit(radix).expect("validated radix digit");
+        if let Some(value) = exact {
+            exact = value
+                .checked_mul(u128::from(radix))
+                .and_then(|value| value.checked_add(u128::from(digit)));
+        }
+        if exact.is_none() {
+            break;
+        }
+    }
+    if let Some(value) = exact {
+        return value as f64;
+    }
+    let mut value = 0.0_f64;
+    for character in digits.chars() {
+        let digit = character.to_digit(radix).expect("validated radix digit") as f64;
+        value = value * f64::from(radix) + digit;
+    }
+    value
 }
 
 fn is_js_decimal_literal(text: &str) -> bool {
@@ -1637,10 +1800,10 @@ fn validate_ir(
         }
         if let Some(cpu) = unit.cpu {
             let cpu_path = child(&base, "cpu");
-            if cpu.is_nan() {
+            if let Some(label) = non_finite_label(cpu) {
                 issues.push(Issue::new(
                     &cpu_path,
-                    "Invalid input: expected number, received NaN",
+                    format!("Invalid input: expected number, received {label}"),
                 ));
             } else if cpu <= 0.0 {
                 issues.push(Issue::new(&cpu_path, POSITIVE));
@@ -1648,13 +1811,11 @@ fn validate_ir(
         }
         if let Some(memory) = unit.memory_mb {
             let memory_path = child(&base, "memoryMb");
-            if !is_js_integer(memory) {
-                issues.push(Issue::new(
-                    &memory_path,
-                    "Invalid input: expected int, received number",
-                ));
-            } else if memory <= 0.0 {
-                issues.push(Issue::new(&memory_path, POSITIVE));
+            if !push_integer_issue(memory, &memory_path, &mut issues) {
+                push_safe_integer_issue(memory, &memory_path, &mut issues);
+                if memory <= 0.0 {
+                    issues.push(Issue::new(&memory_path, POSITIVE));
+                }
             }
         }
         if let Some(healthcheck) = &unit.healthcheck {
@@ -1665,24 +1826,21 @@ fn validate_ir(
                     "Too small: expected array to have >=1 items",
                 ));
             }
-            if healthcheck.interval_seconds.is_nan() || healthcheck.interval_seconds <= 0.0 {
-                issues.push(Issue::new(
-                    &child(&health_path, "intervalSeconds"),
-                    POSITIVE,
-                ));
-            }
-            if healthcheck.timeout_seconds.is_nan() || healthcheck.timeout_seconds <= 0.0 {
-                issues.push(Issue::new(&child(&health_path, "timeoutSeconds"), POSITIVE));
-            }
-            let retries_path = child(&health_path, "retries");
-            if !is_js_integer(healthcheck.retries) {
-                issues.push(Issue::new(
-                    &retries_path,
-                    "Invalid input: expected int, received number",
-                ));
-            } else if healthcheck.retries < 1.0 {
-                issues.push(Issue::new(&retries_path, MIN_ONE));
-            }
+            validate_duration_field(
+                healthcheck.interval_seconds,
+                &child(&health_path, "intervalSeconds"),
+                &mut issues,
+            );
+            validate_duration_field(
+                healthcheck.timeout_seconds,
+                &child(&health_path, "timeoutSeconds"),
+                &mut issues,
+            );
+            validate_retries_field(
+                healthcheck.retries,
+                &child(&health_path, "retries"),
+                &mut issues,
+            );
         }
     }
 
@@ -1727,16 +1885,75 @@ fn validate_ir(
     issues
 }
 
-fn validate_port_number(value: f64, path: &[String], issues: &mut Vec<Issue>) {
+fn push_integer_issue(value: f64, path: &[String], issues: &mut Vec<Issue>) -> bool {
+    if let Some(label) = non_finite_label(value) {
+        issues.push(Issue::new(
+            path,
+            format!("Invalid input: expected number, received {label}"),
+        ));
+        return true;
+    }
     if !is_js_integer(value) {
         issues.push(Issue::new(
             path,
             "Invalid input: expected int, received number",
         ));
-    } else if value < 1.0 {
+        return true;
+    }
+    false
+}
+
+fn push_safe_integer_issue(value: f64, path: &[String], issues: &mut Vec<Issue>) -> bool {
+    if value > MAX_SAFE_INTEGER {
+        issues.push(Issue::new(path, SAFE_INTEGER_TOO_BIG));
+        true
+    } else if value < MIN_SAFE_INTEGER {
+        issues.push(Issue::new(path, SAFE_INTEGER_TOO_SMALL));
+        true
+    } else {
+        false
+    }
+}
+
+fn validate_port_number(value: f64, path: &[String], issues: &mut Vec<Issue>) {
+    if push_integer_issue(value, path, issues) {
+        return;
+    }
+    push_safe_integer_issue(value, path, issues);
+    if value < 1.0 {
         issues.push(Issue::new(path, MIN_ONE));
     } else if value > 65535.0 {
         issues.push(Issue::new(path, MAX_PORT));
+    }
+}
+
+fn validate_duration_field(value: f64, path: &[String], issues: &mut Vec<Issue>) {
+    if push_integer_issue(value, path, issues) {
+        return;
+    }
+    push_safe_integer_issue(value, path, issues);
+    if value <= 0.0 {
+        issues.push(Issue::new(path, POSITIVE));
+    } else if value > MAX_U32 && value <= MAX_SAFE_INTEGER {
+        issues.push(Issue::new(
+            path,
+            "Too big: expected number to be <=4294967295",
+        ));
+    }
+}
+
+fn validate_retries_field(value: f64, path: &[String], issues: &mut Vec<Issue>) {
+    if push_integer_issue(value, path, issues) {
+        return;
+    }
+    push_safe_integer_issue(value, path, issues);
+    if value < 1.0 {
+        issues.push(Issue::new(path, MIN_ONE));
+    } else if value > MAX_U32 && value <= MAX_SAFE_INTEGER {
+        issues.push(Issue::new(
+            path,
+            "Too big: expected number to be <=4294967295",
+        ));
     }
 }
 
@@ -2097,5 +2314,265 @@ mod tests {
         assert_eq!(duration_to_seconds("1h30m45s"), Some(5445.0));
         assert_eq!(duration_to_seconds("bad30s"), None);
         assert_eq!(duration_to_seconds("-10s"), None);
+    }
+
+    #[test]
+    fn restricted_host_bindings_trim_and_stay_private() {
+        let yaml = r#"
+name: bindings
+services:
+  app:
+    image: nginx:1.27
+    ports:
+      - " 8080:80 "
+      - " 127.0.0.1:8081:81"
+      - "LOCALHOST:8082:82"
+      - "[::ffff:127.0.0.1]:8083:83"
+      - target: 84
+        published: 8084
+        host_ip: " 127.0.0.1 "
+      - target: 85
+        published: 8085
+        host_ip: " 0.0.0.0 "
+"#;
+        let normalized = normalize_source(yaml).unwrap();
+        let ports = &normalized.ir.compute[0].ports;
+        assert_eq!(ports.len(), 6);
+        assert_eq!(
+            (ports[0].container, ports[0].host, ports[0].public),
+            (80, Some(8080), true)
+        );
+        for port in &ports[1..5] {
+            assert!(!port.public, "expected private port {port:?}");
+            assert!(port.host.is_some());
+        }
+        assert_eq!(
+            (ports[5].container, ports[5].host, ports[5].public),
+            (85, Some(8085), true)
+        );
+        let warnings: Vec<&str> = normalized
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].contains("\"127.0.0.1\""));
+        assert!(warnings[1].contains("\"localhost\""));
+        assert!(warnings[2].contains("[::ffff:127.0.0.1]"));
+        assert!(warnings[3].contains("\"127.0.0.1\""));
+    }
+
+    #[test]
+    fn build_object_defaults_context_and_accepts_args_forms() {
+        let yaml = r#"
+name: builds
+services:
+  object:
+    build:
+      dockerfile: Dockerfile
+      args:
+        FOO: bar
+        DEBUG: true
+  list:
+    build:
+      context: ./ctx
+      args: ["FOO=bar", "BAZ"]
+"#;
+        let normalized = normalize_source(yaml).unwrap();
+        assert_eq!(normalized.ir.compute[0].build_context.as_deref(), Some("."));
+        assert_eq!(
+            normalized.ir.compute[1].build_context.as_deref(),
+            Some("./ctx")
+        );
+        assert!(normalized.diagnostics.is_empty());
+
+        let diagnostics = normalize_source(
+            "services:\n  app:\n    image: nginx\n    build:\n      args:\n        FOO: .inf\n",
+        )
+        .err()
+        .unwrap();
+        assert_eq!(diagnostics[0].stage, DiagnosticStage::Parse);
+    }
+
+    #[test]
+    fn non_finite_and_out_of_range_numerics_are_rejected() {
+        let cases = [
+            (
+                "services:\n  app:\n    image: nginx\n    environment: {A: .inf}\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    ports: [.inf]\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    ports:\n      - target: 80\n        published: .inf\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    deploy:\n      resources:\n        limits:\n          cpus: .inf\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    healthcheck:\n      retries: .inf\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    healthcheck:\n      retries: 9007199254740992\n",
+                DiagnosticStage::Parse,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    deploy:\n      resources:\n        limits:\n          cpus: \"Infinity\"\n",
+                DiagnosticStage::Normalize,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    deploy:\n      resources:\n        limits:\n          memory: 9007199254740992M\n",
+                DiagnosticStage::Normalize,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    healthcheck:\n      interval: 4294967296s\n",
+                DiagnosticStage::Normalize,
+            ),
+            (
+                "services:\n  app:\n    image: nginx\n    healthcheck:\n      retries: 5000000000\n",
+                DiagnosticStage::Normalize,
+            ),
+        ];
+        for (yaml, expected_stage) in cases {
+            let diagnostics = normalize_source(yaml)
+                .err()
+                .unwrap_or_else(|| panic!("expected failure for {yaml}"));
+            assert_eq!(diagnostics[0].stage, expected_stage, "{yaml}");
+        }
+
+        let retry_error = normalize_source(
+            "services:\n  app:\n    image: nginx\n    healthcheck:\n      retries: 9007199254740992\n",
+        )
+        .err()
+        .unwrap();
+        assert!(
+            retry_error[0]
+                .message
+                .contains("Too big: expected int to be <=9007199254740991"),
+            "{}",
+            retry_error[0].message
+        );
+
+        let memory_error = normalize_source(
+            "services:\n  app:\n    image: nginx\n    deploy:\n      resources:\n        limits:\n          memory: 9007199254740992M\n",
+        )
+        .err()
+        .unwrap();
+        assert!(
+            memory_error[0]
+                .message
+                .contains("compute.0.memoryMb: Too big: expected int to be <=9007199254740991"),
+            "{}",
+            memory_error[0].message
+        );
+    }
+
+    #[test]
+    fn numeric_scalars_stringify_like_javascript() {
+        let yaml = r#"
+name: numbers
+services:
+  app:
+    image: nginx:1.27
+    environment:
+      BIG: 12345678901234567890
+      SMALL: 0.0000001
+      EXP: 1e21
+      NEG: -0.0000001
+      ZERO: -0.0
+      MICRO: 0.000001
+      HUGE: 1e20
+"#;
+        let normalized = normalize_source(yaml).unwrap();
+        let env = &normalized.ir.compute[0].env;
+        let values: Vec<(&str, &str)> = env
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            vec![
+                ("BIG", "12345678901234567000"),
+                ("SMALL", "1e-7"),
+                ("EXP", "1e+21"),
+                ("NEG", "-1e-7"),
+                ("ZERO", "0"),
+                ("MICRO", "0.000001"),
+                ("HUGE", "100000000000000000000"),
+            ]
+        );
+        assert_eq!(
+            f64_to_js_string(9_007_199_254_740_992.0),
+            "9007199254740992"
+        );
+    }
+
+    #[test]
+    fn radix_js_to_number_uses_double_semantics() {
+        assert_eq!(
+            js_to_number("0xFFFFFFFFFFFFFFFF"),
+            18_446_744_073_709_551_616.0
+        );
+        assert_eq!(
+            f64_to_js_string(js_to_number("0xFFFFFFFFFFFFFFFF")),
+            "18446744073709552000"
+        );
+        assert_eq!(js_to_number("0b1111"), 15.0);
+        assert_eq!(js_to_number("0o777"), 511.0);
+        assert!(js_to_number("0x").is_nan());
+        assert!(js_to_number("0x1g").is_nan());
+        assert_eq!(js_to_number(" 0x10 "), 16.0);
+    }
+
+    #[test]
+    fn environment_keys_follow_js_object_order_and_null_key_is_empty() {
+        let yaml = r#"
+name: env-order
+services:
+  app:
+    image: nginx:1.27
+    environment:
+      "2": two
+      b: bee
+      "10": ten
+      "01": leading
+      "1": one
+      "4294967295": not-index
+      "4294967294": index-max
+"#;
+        let normalized = normalize_source(yaml).unwrap();
+        let keys: Vec<&str> = normalized.ir.compute[0]
+            .env
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["1", "2", "10", "4294967294", "b", "01", "4294967295"]
+        );
+
+        let normalized = normalize_source(
+            "services:\n  app:\n    image: nginx\n    environment: [\"2=x\", \"b=y\", \"1=z\"]\n",
+        )
+        .unwrap();
+        let keys: Vec<&str> = normalized.ir.compute[0]
+            .env
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, vec!["1", "2", "b"]);
+
+        let normalized = normalize_source(
+            "services:\n  app:\n    image: nginx\n    environment:\n      null: value\n",
+        )
+        .unwrap();
+        let env = &normalized.ir.compute[0].env;
+        assert_eq!(env.get(""), Some(&"value".to_string()));
+        assert_eq!(env.len(), 1);
     }
 }

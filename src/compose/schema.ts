@@ -45,7 +45,12 @@ export const composeServiceSchema = z
           context: z.string().optional(),
           dockerfile: z.string().optional(),
           target: z.string().optional(),
-          args: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).optional(),
+          args: z
+            .union([
+              z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+              z.array(z.string()),
+            ])
+            .optional(),
         }),
       ])
       .optional(),

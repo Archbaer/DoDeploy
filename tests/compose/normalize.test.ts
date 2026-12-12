@@ -199,6 +199,50 @@ describe("normalizeCompose", () => {
     expect(result.diagnostics?.some((d) => d.message.includes("3000-3005"))).toBe(true);
   });
 
+  it("defaults object-form build without context to the compose default", () => {
+    const result = normalizeCompose(
+      composeFileSchema.parse({
+        services: { app: { build: { dockerfile: "Dockerfile" } } },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.compute[0]?.buildContext).toBe(".");
+  });
+
+  it("rejects non-finite and out-of-range IR numeric values", () => {
+    const infiniteCpu = normalizeCompose(
+      composeFileSchema.parse({
+        services: {
+          app: { image: "nginx", deploy: { resources: { limits: { cpus: "Infinity" } } } },
+        },
+      }),
+    );
+    expect(infiniteCpu.ok).toBe(false);
+    if (!infiniteCpu.ok) {
+      expect(infiniteCpu.diagnostics[0]?.message).toContain(
+        "compute.0.cpu: Invalid input: expected number, received Infinity",
+      );
+    }
+
+    const unsafeMemory = normalizeCompose(
+      composeFileSchema.parse({
+        services: {
+          app: {
+            image: "nginx",
+            deploy: { resources: { limits: { memory: "9007199254740992M" } } },
+          },
+        },
+      }),
+    );
+    expect(unsafeMemory.ok).toBe(false);
+    if (!unsafeMemory.ok) {
+      expect(unsafeMemory.diagnostics[0]?.message).toContain(
+        "compute.0.memoryMb: Too big: expected int to be <=9007199254740991",
+      );
+    }
+  });
+
   it("uses build context when no image is given", () => {
     const result = normalizeCompose(
       composeFileSchema.parse({

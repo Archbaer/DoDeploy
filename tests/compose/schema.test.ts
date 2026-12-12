@@ -51,6 +51,35 @@ describe("composeFileSchema", () => {
     expect(result.services.api?.dependsOn).toEqual(["db"]);
   });
 
+  it("accepts build args list and boolean mapping forms", () => {
+    const result = composeFileSchema.parse({
+      services: {
+        listForm: { build: { args: ["FOO=bar", "BAZ"] } },
+        mapForm: { build: { args: { FOO: "bar", DEBUG: true, COUNT: 2, UNSET: null } } },
+      },
+    });
+    expect(result.services.listForm?.build).toEqual({ args: ["FOO=bar", "BAZ"] });
+    expect(result.services.mapForm?.build).toEqual({
+      args: { FOO: "bar", DEBUG: true, COUNT: 2, UNSET: null },
+    });
+  });
+
+  it("rejects non-finite numbers and unsafe integers in numeric fields", () => {
+    for (const service of [
+      { image: "nginx", environment: { A: Infinity } },
+      { image: "nginx", environment: { A: -Infinity } },
+      { image: "nginx", ports: [{ target: Infinity }] },
+      { image: "nginx", ports: [{ target: 80, published: Infinity }] },
+      { image: "nginx", healthcheck: { retries: Infinity } },
+      { image: "nginx", healthcheck: { retries: 9007199254740992 } },
+      { image: "nginx", deploy: { resources: { limits: { cpus: Infinity } } } },
+      { build: { args: { A: Infinity } } },
+      { build: { args: { A: NaN } } },
+    ]) {
+      expect(composeFileSchema.safeParse({ services: { web: service } }).success).toBe(false);
+    }
+  });
+
   it("rejects a service with neither image nor build", () => {
     const result = composeFileSchema.safeParse({ services: { web: {} } });
     expect(result.success).toBe(false);
