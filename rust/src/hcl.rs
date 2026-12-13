@@ -16,6 +16,12 @@ pub fn tf_name(raw: &str) -> String {
     while out.ends_with('-') {
         out.pop();
     }
+    if out.is_empty() {
+        return "app".to_string();
+    }
+    if out.as_bytes()[0].is_ascii_digit() {
+        out.insert_str(0, "x-");
+    }
     out
 }
 
@@ -206,6 +212,45 @@ mod tests {
         assert_eq!(tf_name("my_app"), "my-app");
         assert_eq!(tf_name("Web.Frontend/2"), "web-frontend-2");
         assert_eq!(tf_name("UPPER"), "upper");
+    }
+
+    #[test]
+    fn sanitizes_names_to_valid_terraform_identifiers() {
+        assert_eq!(tf_name("!!!"), "app");
+        assert_eq!(tf_name("---"), "app");
+        assert_eq!(tf_name("服务"), "app");
+        assert_eq!(tf_name("123"), "x-123");
+        assert_eq!(tf_name("9api"), "x-9api");
+        assert_eq!(tf_name("---api---"), "api");
+        assert_eq!(tf_name("café"), "caf");
+        for raw in [
+            "!!!",
+            "123",
+            "9api",
+            "服务",
+            "---api---",
+            "café",
+            "API Service",
+        ] {
+            let label = tf_name(raw);
+            assert!(!label.is_empty(), "{raw:?} produced an empty label");
+            assert!(
+                label
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_'),
+                "{raw:?} produced label {label:?} starting with an invalid character"
+            );
+            assert!(
+                label
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-'),
+                "{raw:?} produced label {label:?} with invalid characters"
+            );
+        }
+        assert!(
+            duplicate_label_error(&["!!!".to_string(), "app".to_string()], "service").is_some()
+        );
     }
 
     #[test]
