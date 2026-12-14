@@ -64,6 +64,6 @@ banner, version, and interactive TTY behavior.
 
 One documented normalization applies to `analyze-bad-yaml`: YAML parser prose
 after the `invalid YAML: ` prefix differs between the TS (`yaml`) and Rust
-(`serde_yaml_ng`) libraries, so the comparator normalizes only that diagnostic
+(`yaml_serde`) libraries, so the comparator normalizes only that diagnostic
 message while still requiring identical code, stage, severity, status, and exit
 code. Every other field and case is compared byte-for-byte.

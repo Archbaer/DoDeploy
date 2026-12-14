@@ -79,7 +79,7 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
 
-**Stack:** Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Rust 2024: `clap`, `cliclack`, `serde`, `indexmap`, `serde_yaml_ng`; synchronous stdio MCP server with no async runtime. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
+**Stack:** Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Rust 2024: `clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`; synchronous stdio MCP server with no async runtime. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
 ## Quick start
 

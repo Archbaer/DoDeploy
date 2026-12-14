@@ -109,4 +109,4 @@ Cutover is pending: Rust release assets/workflow and Homebrew template exist but
 
 ## Local-only boundary
 
-Runtime dependencies: Node standard library/CLI packages for TS, or Rust crates (serde, clap, cliclack, indexmap, serde_yaml_ng) for Rust. Neither implementation includes an HTTP client or cloud SDK. Network access is only needed for installing packages/toolchains, fetching Terraform providers when you run Terraform, or release/installer downloads. `doctor` invokes the local `terraform version` command only to report availability.
+Runtime dependencies: Node standard library/CLI packages for TS, or Rust crates (serde, clap, cliclack, indexmap, yaml_serde) for Rust. Neither implementation includes an HTTP client or cloud SDK. Network access is only needed for installing packages/toolchains, fetching Terraform providers when you run Terraform, or release/installer downloads. `doctor` invokes the local `terraform version` command only to report availability.

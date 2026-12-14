@@ -181,7 +181,7 @@ Keep dependencies small and synchronous:
 
 - `clap` (derive, only used features) + `clap_complete` if completion generation is included.
 - `serde`, `serde_json`.
-- YAML parser: evaluate `serde_yaml_ng` / `saphyr` in a spike; must preserve anchors, merge keys, profiles, scalar typing, and duplicate-key behavior. Pick one.
+- YAML parser: use `yaml_serde` (pure-Rust libyaml-rs based) after `serde_yaml_ng` pulled the unmaintained `unsafe-libyaml` advisory; verified anchors, merge keys, profiles, scalar typing, and duplicate-key behavior.
 - `cliclack` or equivalent for TTY prompts; behind a normal module, no runtime cost in machine paths.
 - `thiserror` for typed internal errors; convert only at command boundary.
 - `schemars` if schemas are derived; otherwise static schema files with tests. Prefer derive to prevent drift if compile costs are acceptable.

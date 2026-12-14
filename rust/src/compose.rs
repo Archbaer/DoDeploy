@@ -3,7 +3,7 @@ use crate::ir::{
     Meta, NetworkIR, Port, ProjectIR, Protocol, Source, StorageKind, StorageNode,
 };
 use indexmap::{IndexMap, IndexSet};
-use serde_yaml_ng::{Mapping, Number, Value};
+use yaml_serde::{Mapping, Number, Value};
 
 const MIN_STRING: &str = "Too small: expected string to have >=1 characters";
 const MIN_ONE: &str = "Too small: expected number to be >=1";
@@ -16,7 +16,7 @@ pub struct Normalized {
 }
 
 pub fn normalize_source(content: &str) -> Result<Normalized, Vec<Diagnostic>> {
-    let mut document: Value = serde_yaml_ng::from_str(content)
+    let mut document: Value = yaml_serde::from_str(content)
         .map_err(|error| vec![parse_error(format!("invalid YAML: {error}"))])?;
     document
         .apply_merge()
