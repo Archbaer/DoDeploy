@@ -4,7 +4,8 @@ use crate::ir::{
 };
 
 /// Shared gap-detection: finds references to a database in env/secret values
-/// when no datastore service is declared in the IR.
+/// when no datastore service is declared in the IR. Connection URLs are
+/// redacted so credentials never leak into recommendations.
 pub fn find_database_hints(ir: &ProjectIR) -> Vec<String> {
     let mut hints = Vec::new();
     for unit in &ir.compute {
@@ -14,8 +15,8 @@ pub fn find_database_hints(ir: &ProjectIR) -> Vec<String> {
             }
         }
         for value in unit.env.values() {
-            if has_connection_url(value) {
-                hints.push(value.clone());
+            if let Some(redacted) = redact_connection_url(value) {
+                hints.push(redacted);
             }
         }
     }
@@ -29,18 +30,57 @@ fn is_db_secret_key(value: &str) -> bool {
         .any(|needle| upper.contains(needle))
 }
 
-fn has_connection_url(value: &str) -> bool {
+const CONNECTION_URL_SCHEMES: [&str; 9] = [
+    "postgresql://",
+    "postgres://",
+    "mysql://",
+    "mariadb://",
+    "maria://",
+    "redis://",
+    "mongodb+srv://",
+    "mongodb://",
+    "mongo://",
+];
+
+fn connection_url_start(lower: &str) -> Option<(usize, &'static str)> {
+    let mut best: Option<(usize, &'static str)> = None;
+    for scheme in CONNECTION_URL_SCHEMES {
+        if let Some(index) = lower.find(scheme)
+            && best.is_none_or(|(best_index, _)| index < best_index)
+        {
+            best = Some((index, scheme));
+        }
+    }
+    best
+}
+
+fn redact_connection_url(value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();
-    [
-        "postgres://",
-        "postgresql://",
-        "mysql://",
-        "maria://",
-        "redis://",
-        "mongo://",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    let (start, scheme) = connection_url_start(&lower)?;
+    let rest = &value[start..];
+    let end = rest
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '<' | '>'))
+        .unwrap_or(rest.len());
+    let token = &rest[..end];
+    let prefix = &value[..start];
+    let suffix = &rest[end..];
+    let scheme_text = &token[..scheme.len()];
+    let after_scheme = &token[scheme.len()..];
+    let clean = match after_scheme.find(['?', '#']) {
+        Some(index) => &after_scheme[..index],
+        None => after_scheme,
+    };
+    let (authority, path) = match clean.find('/') {
+        Some(index) => (&clean[..index], &clean[index..]),
+        None => (clean, ""),
+    };
+    match authority.rfind('@') {
+        Some(index) => Some(format!(
+            "{prefix}{scheme_text}***@{}{path}{suffix}",
+            &authority[index + 1..]
+        )),
+        None => Some(format!("{prefix}{scheme_text}{authority}{path}{suffix}")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +235,8 @@ fn valid_distro_suffix(suffix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::{ComputeKind, ComputeUnit, Meta, NetworkIR, Source};
+    use indexmap::IndexMap;
 
     fn datastore(engine: DatastoreEngine, version: Option<&str>) -> Datastore {
         Datastore {
@@ -203,6 +245,92 @@ mod tests {
             version: version.map(str::to_string),
             detected: true,
         }
+    }
+
+    fn hint_project(secrets: Vec<&str>, env: &[(&str, &str)]) -> ProjectIR {
+        let unit = ComputeUnit {
+            name: "api".to_string(),
+            source: Source::Compose,
+            kind: ComputeKind::Web,
+            target: None,
+            image: Some("app:1".to_string()),
+            build_context: None,
+            ports: Vec::new(),
+            cpu: None,
+            memory_mb: None,
+            env: env
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect::<IndexMap<_, _>>(),
+            secrets: secrets.into_iter().map(str::to_string).collect(),
+            command: None,
+            entrypoint: None,
+            healthcheck: None,
+            depends_on: Vec::new(),
+        };
+        ProjectIR {
+            meta: Meta::new("demo", Source::Compose),
+            compute: vec![unit],
+            datastores: Vec::new(),
+            storage: Vec::new(),
+            network: NetworkIR::default(),
+        }
+    }
+
+    #[test]
+    fn database_hints_detect_real_schemes_and_redact_credentials() {
+        let project = hint_project(
+            vec!["DATABASE_URL"],
+            &[
+                (
+                    "PG",
+                    "postgres://user:pass@db.example:5432/app?sslmode=require",
+                ),
+                ("MYSQL", "mysql://root:secret@mysql:3306/app"),
+                ("MARIADB", "mariadb://user:secret@maria:3306/app"),
+                ("REDIS", "redis://:secret@cache:6379/0"),
+                ("MONGO", "mongodb://user:secret@mongo:27017/app"),
+                (
+                    "MONGO_ATLAS",
+                    "mongodb+srv://user:secret@cluster.example/app",
+                ),
+                ("PLAIN", "postgres://db:5432/app"),
+                ("OTHER", "https://example.com"),
+            ],
+        );
+        let hints = find_database_hints(&project);
+        assert_eq!(
+            hints,
+            vec![
+                "DATABASE_URL",
+                "postgres://***@db.example:5432/app",
+                "mysql://***@mysql:3306/app",
+                "mariadb://***@maria:3306/app",
+                "redis://***@cache:6379/0",
+                "mongodb://***@mongo:27017/app",
+                "mongodb+srv://***@cluster.example/app",
+                "postgres://db:5432/app",
+            ]
+        );
+        assert!(hints.iter().all(|hint| !hint.contains("secret")));
+        assert!(hints.iter().all(|hint| !hint.contains("pass")));
+        assert!(hints.iter().all(|hint| !hint.contains("sslmode")));
+    }
+
+    #[test]
+    fn database_hint_redaction_preserves_surrounding_text() {
+        let project = hint_project(
+            Vec::new(),
+            &[(
+                "CONFIG",
+                "connect using postgresql://admin:hunter2@db.host:5432/main?password=x",
+            )],
+        );
+        let hints = find_database_hints(&project);
+        assert_eq!(
+            hints,
+            vec!["connect using postgresql://***@db.host:5432/main"]
+        );
     }
 
     #[test]

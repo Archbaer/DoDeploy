@@ -58,6 +58,30 @@ describe("gcp rule pack", () => {
     );
   });
 
+  it("redacts database connection URLs in gap hints", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "x" },
+      compute: [
+        {
+          name: "api",
+          source: "compose",
+          kind: "web",
+          image: "img:1",
+          secrets: ["DATABASE_URL"],
+          env: {
+            DATABASE_URL: "postgres://user:secret@db.example:5432/app?sslmode=require",
+          },
+        },
+      ],
+    });
+    const { value } = runGcp(ir);
+    const gap = expectRec(value.recommendations, "gcp.gap.missing-database");
+    expect(gap.rationale).toContain("DATABASE_URL");
+    expect(gap.rationale).toContain("postgres://***@db.example:5432/app");
+    expect(gap.rationale).not.toContain("secret");
+    expect(gap.rationale).not.toContain("sslmode");
+  });
+
   it("recommends GCE for stateful services", () => {
     const ir = projectIRSchema.parse({
       meta: { name: "x" },

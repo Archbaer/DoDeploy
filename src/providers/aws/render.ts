@@ -32,7 +32,7 @@ const fargateSize = (unit: ComputeUnit): { cpu: number; memory: number; adjustme
   const size =
     FARGATE_SIZES.find(([cpu, , max]) => cpu >= wantCpu && wantMem <= max) ?? MAX_FARGATE_SIZE;
   const [cpu, minMem, maxMem] = size;
-  const step = cpu >= 8192 ? 4096 : 1024;
+  const step = cpu <= 256 ? 512 : cpu >= 8192 ? 4096 : 1024;
   const memory = Math.min(maxMem, Math.max(minMem, Math.round(wantMem / step) * step));
   const adjustments: string[] = [];
   if (cpu !== wantCpu) adjustments.push(`cpu ${wantCpu} → ${cpu}`);
@@ -72,6 +72,32 @@ const unitImage = (unit: ComputeUnit): string => {
   return `var.${tfName(unit.name)}_image # TODO(dodeploy): build & push this image (see ECR recommendation)`;
 };
 
+const escapeTemplateMarkers = (value: string): string =>
+  value.replace(/\$\{/g, "$$${").replace(/%\{/g, "%%{");
+
+const templateJsonString = (value: string): string => JSON.stringify(escapeTemplateMarkers(value));
+
+const isSafeSecretKey = (key: string): boolean => /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key);
+
+const secretKeyToken = (key: string): string =>
+  isSafeSecretKey(key) ? key : templateJsonString(key);
+
+const duplicateLabelMessage = (ir: EnrichedIR): string | undefined => {
+  const computeNames = ir.compute.map((u) => u.name);
+  const computeError = duplicateLabelError(computeNames, "service");
+  if (computeError !== undefined) return computeError;
+  const datastoreNames = ir.datastores.map((d) => d.name);
+  const datastoreError = duplicateLabelError(datastoreNames, "datastore");
+  if (datastoreError !== undefined) return datastoreError;
+  const storageNames = ir.storage.map((s) => s.name);
+  const storageError = duplicateLabelError(storageNames, "storage");
+  if (storageError !== undefined) return storageError;
+  return duplicateLabelError(
+    [...computeNames, ...datastoreNames, ...storageNames],
+    "service, datastore or storage",
+  );
+};
+
 const providersTf = (): string =>
   `${HEADER}
 terraform {
@@ -88,13 +114,14 @@ provider "aws" {
 }
 `;
 
-const variablesTf = (ir: EnrichedIR): string => {
+const variablesTf = (ir: EnrichedIR, includeBuilders: boolean): string => {
   // Every unit without an image references this variable — declare it whether or
   // not a build context exists (interview-only units have neither).
-  const builderVars = ir.compute
-    .filter((u) => u.image === undefined)
-    .map(
-      (u) => `variable "${tfName(u.name)}_image" {
+  const builderVars = includeBuilders
+    ? ir.compute
+        .filter((u) => u.image === undefined)
+        .map(
+          (u) => `variable "${tfName(u.name)}_image" {
   type        = string
   description = ${quote(
     u.buildContext !== undefined
@@ -103,8 +130,9 @@ const variablesTf = (ir: EnrichedIR): string => {
   )}
 }
 `,
-    )
-    .join("\n");
+        )
+        .join("\n")
+    : "";
   return `${HEADER}
 variable "project_name" {
   type    = string
@@ -494,10 +522,19 @@ const ec2BoxSection = (ir: EnrichedIR): string => {
   }`,
     )
     .join("\n");
-  const esc = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+  const esc = (v: string) => `'${escapeTemplateMarkers(v).replaceAll("'", "'\\''")}'`;
+  const publishedHostPorts = new Set<number>();
   const runs = units
     .map((u) => {
-      const ports = u.ports.map((p) => `-p ${p.host ?? p.container}:${p.container}`).join(" ");
+      const ports = u.ports
+        .filter((p) => p.public)
+        .flatMap((p) => {
+          const host = p.host ?? p.container;
+          if (publishedHostPorts.has(host)) return [];
+          publishedHostPorts.add(host);
+          return [`-p ${host}:${p.container}`];
+        })
+        .join(" ");
       const env = Object.entries(u.env)
         .filter(([k]) => !u.secrets.includes(k))
         .map(([k, v]) => `-e ${esc(`${k}=${v}`)}`)
@@ -505,17 +542,17 @@ const ec2BoxSection = (ir: EnrichedIR): string => {
       const secretTodo = u.secrets
         .map(
           (key) =>
-            `# TODO(dodeploy): ${JSON.stringify(u.name)} secret ${JSON.stringify(key)}: value intentionally omitted; provision it on the host and pass it with -e ${key} (no value) or docker --env-file`,
+            `# TODO(dodeploy): ${templateJsonString(u.name)} secret ${templateJsonString(key)}: value intentionally omitted; provision it on the host and pass it with -e ${secretKeyToken(key)} (no value) or docker --env-file`,
         )
         .join("\n");
-      const image = u.image ?? `\${var.${tfName(u.name)}_image}`;
+      const image = u.image !== undefined ? esc(u.image) : `'\${var.${tfName(u.name)}_image}'`;
       const name = u.name.replace(/[^a-zA-Z0-9_.-]/g, "-");
       // docker run CLI: --entrypoint takes the binary; remaining entrypoint args and the
       // command follow the image, each shell-quoted, preserving the exec-form argv order.
       const entrypoint =
         u.entrypoint !== undefined ? ` --entrypoint ${esc(u.entrypoint[0] ?? "")}` : "";
       const args = [...(u.entrypoint?.slice(1) ?? []), ...(u.command ?? [])].map(esc).join(" ");
-      return `${secretTodo}${secretTodo ? "\n" : ""}docker run -d --restart unless-stopped --name ${name}${entrypoint} ${ports}${env ? ` ${env}` : ""} ${esc(image)}${args ? ` ${args}` : ""}`;
+      return `${secretTodo}${secretTodo ? "\n" : ""}docker run -d --restart unless-stopped --name ${name}${entrypoint} ${ports}${env ? ` ${env}` : ""} ${image}${args ? ` ${args}` : ""}`;
     })
     .join("\n");
   return `data "aws_ami" "al2023" {
@@ -563,11 +600,12 @@ const apprunnerSection = (ir: EnrichedIR): string => {
   const services = units
     .map((u) => {
       const label = tfName(u.name);
-      const port = u.ports[0]?.container ?? 8080;
+      const port =
+        (u.ports.find((p) => p.public && p.protocol === "tcp") ?? u.ports[0])?.container ?? 8080;
       const repoType = u.image?.startsWith("public.ecr.aws") ? "ECR_PUBLIC" : "ECR";
       const envVars = Object.entries(u.env)
         .filter(([k]) => !u.secrets.includes(k))
-        .map(([k, v]) => `${k} = ${quote(v)}`)
+        .map(([k, v]) => `${quote(k)} = ${quote(v)}`)
         .join(", ");
       const secretTodo = u.secrets
         .map(
@@ -751,7 +789,7 @@ const outputsTf = (ir: EnrichedIR): string => {
 
 export function renderAws(ir: EnrichedIR): RenderResult {
   const diagnostics: RenderResult["diagnostics"] = [];
-  const dupError = duplicateLabelError(ir.compute.map((u) => u.name));
+  const dupError = duplicateLabelMessage(ir);
   if (dupError !== undefined) {
     diagnostics.push({ stage: "render", severity: "error", message: dupError });
   }
@@ -776,6 +814,9 @@ export function renderAws(ir: EnrichedIR): RenderResult {
         `# TODO(dodeploy): ${JSON.stringify(unit.name)}:${port.container}: ${reason}`,
       );
     }
+  }
+  if (dupError !== undefined) {
+    routeTodos.length = 0;
   }
   for (const unit of fargateUnits(ir)) {
     const { adjustments } = fargateSize(unit);
@@ -837,13 +878,18 @@ export function renderAws(ir: EnrichedIR): RenderResult {
   }
 
   const network = renderSections(
-    [
-      { name: "vpc", builder: vpcSection },
-      { name: "routing", builder: routingSection },
-      { name: "alb", builder: albSection },
-      { name: "security-groups", builder: sgSection },
-      { name: "service-discovery", builder: discoverySection },
-    ],
+    dupError !== undefined
+      ? [
+          { name: "vpc", builder: vpcSection },
+          { name: "routing", builder: routingSection },
+        ]
+      : [
+          { name: "vpc", builder: vpcSection },
+          { name: "routing", builder: routingSection },
+          { name: "alb", builder: albSection },
+          { name: "security-groups", builder: sgSection },
+          { name: "service-discovery", builder: discoverySection },
+        ],
     ir,
   );
   const compute =
@@ -858,33 +904,46 @@ export function renderAws(ir: EnrichedIR): RenderResult {
           ],
           ir,
         );
-  const data = renderSections(
-    [
-      { name: "datastore-network", builder: datastoreNetworkSection },
-      ...ir.datastores.map((d) => ({
-        name: `datastore-${d.name}`,
-        builder: () => datastoreBlock(d),
-      })),
-      ...ir.storage.map((s) => ({ name: `storage-${s.name}`, builder: () => storageBlock(s, ir) })),
-    ],
-    ir,
-  );
+  const data =
+    dupError !== undefined
+      ? { content: "", diagnostics: [] }
+      : renderSections(
+          [
+            { name: "datastore-network", builder: datastoreNetworkSection },
+            ...ir.datastores.map((d) => ({
+              name: `datastore-${d.name}`,
+              builder: () => datastoreBlock(d),
+            })),
+            ...ir.storage.map((s) => ({
+              name: `storage-${s.name}`,
+              builder: () => storageBlock(s, ir),
+            })),
+          ],
+          ir,
+        );
 
   diagnostics.push(...network.diagnostics, ...compute.diagnostics, ...data.diagnostics);
 
+  const errorTodo = dupError !== undefined ? `${HEADER}# TODO(dodeploy): ${dupError}\n` : undefined;
   const files: Record<string, string> = {
     "providers.tf": providersTf(),
-    "variables.tf": variablesTf(ir),
-    "network.tf": `${HEADER}${routeTodos.join("\n")}\n${network.content}`,
-    "compute.tf": `${HEADER}${dupError !== undefined ? `# TODO(dodeploy): ${dupError}\n` : compute.content}`,
-    "data.tf": `${HEADER}${data.content}`,
-    "outputs.tf": outputsTf(ir),
+    "variables.tf": variablesTf(ir, dupError === undefined),
+    "network.tf":
+      errorTodo !== undefined
+        ? `${errorTodo}${network.content}`
+        : `${HEADER}${routeTodos.join("\n")}\n${network.content}`,
+    "compute.tf": errorTodo ?? `${HEADER}${compute.content}`,
+    "data.tf": errorTodo ?? `${HEADER}${data.content}`,
+    "outputs.tf": errorTodo ?? outputsTf(ir),
   };
   if (ec2Units(ir).length > 0) {
-    files["ec2.tf"] = `${HEADER}${ec2BoxSection(ir)}`;
+    files["ec2.tf"] = errorTodo ?? `${HEADER}${ec2BoxSection(ir)}`;
   }
   if (apprunnerUnits(ir).length > 0) {
-    files["apprunner.tf"] = `${HEADER}${apprunnerSection(ir)}`;
+    files["apprunner.tf"] =
+      errorTodo !== undefined
+        ? `${errorTodo}data "aws_partition" "current" {}\n`
+        : `${HEADER}${apprunnerSection(ir)}`;
   }
 
   return {

@@ -59,6 +59,32 @@ describe("azure rule pack", () => {
     );
   });
 
+  it("detects mongodb+srv and mariadb URLs and redacts credentials in gap hints", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "x" },
+      compute: [
+        {
+          name: "api",
+          source: "compose",
+          kind: "web",
+          image: "img:1",
+          env: {
+            MONGO_URL: "mongodb+srv://user:secret@cluster.example/app",
+            MARIADB_URL: "mariadb://root:secret@maria:3306/app",
+            PLAIN: "postgres://db:5432/app",
+          },
+        },
+      ],
+    });
+    const { value } = runAzure(ir);
+    const gap = expectRec(value.recommendations, "azure.gap.missing-database");
+    expect(gap.rationale).toContain("mongodb+srv://***@cluster.example/app");
+    expect(gap.rationale).toContain("mariadb://***@maria:3306/app");
+    expect(gap.rationale).toContain("postgres://db:5432/app");
+    expect(gap.rationale).not.toContain("secret");
+    expect(gap.rationale).not.toContain("root:");
+  });
+
   it("recommends VM Scale Sets for stateful services", () => {
     const ir = projectIRSchema.parse({
       meta: { name: "x" },

@@ -339,3 +339,254 @@ describe("HCL literal preservation (issue #32)", () => {
     expect(variables).not.toMatch(/(?<!\$)\$\{var\.x\}/);
   });
 });
+
+describe("GCP ingress and job VPC access (F7/F8)", () => {
+  const ir = projectIRSchema.parse({
+    meta: { name: "probe" },
+    compute: [
+      { name: "internal", source: "compose", kind: "web", image: "nginx" },
+      {
+        name: "public",
+        source: "compose",
+        kind: "web",
+        image: "nginx",
+        ports: [{ container: 8080, host: 8080, protocol: "tcp", public: true }],
+      },
+      { name: "worker", source: "compose", kind: "worker", image: "worker:1" },
+    ],
+  });
+  const { files } = gcpRulePack.render(enriched(gcpRulePack.rules, ir));
+  const compute = files["compute.tf"] ?? "";
+  const serviceBlock = (label: string) =>
+    (compute.split(`resource "google_cloud_run_v2_service" "${label}"`)[1] ?? "").split(
+      'resource "',
+    )[0] ?? "";
+
+  it("uses INTERNAL_TRAFFIC_ONLY unless a public TCP port exists", () => {
+    expect(serviceBlock("internal")).toContain('ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"');
+    expect(serviceBlock("public")).toContain('ingress  = "INGRESS_TRAFFIC_ALL"');
+  });
+
+  it("adds vpc_access private-ranges egress to Cloud Run jobs", () => {
+    const job =
+      (compute.split('resource "google_cloud_run_v2_job" "worker"')[1] ?? "").split(
+        'resource "',
+      )[0] ?? "";
+    expect(job).toContain("vpc_access {");
+    expect(job).toContain('egress = "PRIVATE_RANGES_ONLY"');
+    expect(job).toContain("network    = google_compute_network.main.name");
+    expect(job).toContain("subnetwork = google_compute_subnetwork.main.name");
+  });
+});
+
+describe("cloud identifier sanitization (F10)", () => {
+  it("sanitizes GCP network, subnet and global address names", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "My App!!" },
+      datastores: [{ name: "db", engine: "postgres", detected: true }],
+    });
+    const { files } = gcpRulePack.render(enriched(gcpRulePack.rules, ir));
+    const network = files["network.tf"] ?? "";
+    expect(network).toContain('"my-app"');
+    expect(network).toContain('"my-app-subnet"');
+    expect(network).toContain('"my-app-private-services"');
+    expect(network).not.toContain("var.project_name");
+  });
+
+  it("sanitizes Azure storage account, flexible server and Redis names", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "My App!!" },
+      datastores: [
+        { name: "pg_db", engine: "postgres", detected: true },
+        { name: "cache", engine: "redis", detected: true },
+      ],
+      storage: [{ name: "assets", kind: "static-assets", source: "compose", sharedBy: [] }],
+    });
+    const { files } = azureRulePack.render(enriched(azureRulePack.rules, ir));
+    const data = files["data.tf"] ?? "";
+    expect(data).toContain('"my-app-pg-db"');
+    expect(data).toContain('"my-app-cache"');
+    expect(data).toContain('"myappstorage"');
+    expect(data).not.toContain("var.project_name");
+  });
+});
+
+describe("duplicate labels across categories (F21)", () => {
+  const packs = { gcp: gcpRulePack, azure: azureRulePack } as const;
+
+  it.each(Object.entries(packs))(
+    "%s suppresses data, outputs and builder variables on compute duplicates",
+    (_n, pack) => {
+      const ir = enrichedIRSchema.parse({
+        meta: { name: "probe" },
+        compute: [
+          { name: "web.a", source: "compose", kind: "web" },
+          { name: "web-a", source: "compose", kind: "web" },
+        ],
+        datastores: [{ name: "db", engine: "postgres", detected: true }],
+        storage: [{ name: "assets", kind: "static-assets", source: "compose", sharedBy: [] }],
+      });
+      const { files, diagnostics } = pack.render(ir);
+      expect(
+        diagnostics.some((d) => d.severity === "error" && d.message.includes("service names")),
+      ).toBe(true);
+      expect(files["compute.tf"]).toContain("# TODO(dodeploy): service names");
+      expect(files["data.tf"]).toContain("# TODO(dodeploy): service names");
+      expect(files["outputs.tf"]).toContain("# TODO(dodeploy): service names");
+      expect(files["data.tf"]).not.toContain('resource "');
+      expect(files["outputs.tf"]).not.toContain('output "');
+      expect(files["variables.tf"]).not.toContain('_image"');
+    },
+  );
+
+  it.each(Object.entries(packs))(
+    "%s rejects datastore, storage and cross-category name collisions",
+    (_n, pack) => {
+      const datastoreDup = enrichedIRSchema.parse({
+        meta: { name: "probe" },
+        compute: [],
+        datastores: [
+          { name: "db.one", engine: "postgres", detected: true },
+          { name: "db-one", engine: "redis", detected: true },
+        ],
+      });
+      const datastoreResult = pack.render(datastoreDup);
+      expect(datastoreResult.diagnostics.some((d) => d.message.includes("datastore names"))).toBe(
+        true,
+      );
+      expect(datastoreResult.files["data.tf"]).toContain("TODO(dodeploy): datastore names");
+      expect(datastoreResult.files["data.tf"]).not.toContain('resource "');
+      expect(datastoreResult.files["outputs.tf"]).not.toContain('output "');
+
+      const storageDup = enrichedIRSchema.parse({
+        meta: { name: "probe" },
+        compute: [],
+        storage: [
+          { name: "assets_one", kind: "static-assets", source: "compose", sharedBy: [] },
+          { name: "assets-one", kind: "uploads", source: "compose", sharedBy: [] },
+        ],
+      });
+      const storageResult = pack.render(storageDup);
+      expect(storageResult.diagnostics.some((d) => d.message.includes("storage names"))).toBe(true);
+      expect(storageResult.files["data.tf"]).toContain("TODO(dodeploy): storage names");
+      expect(storageResult.files["data.tf"]).not.toContain('resource "');
+      expect(storageResult.files["outputs.tf"]).not.toContain('output "');
+
+      const cross = enrichedIRSchema.parse({
+        meta: { name: "probe" },
+        compute: [{ name: "cache", source: "compose", kind: "web" }],
+        datastores: [{ name: "cache", engine: "redis", detected: true }],
+      });
+      const crossResult = pack.render(cross);
+      expect(
+        crossResult.diagnostics.some(
+          (d) =>
+            d.severity === "error" && d.message.includes("service, datastore or storage names"),
+        ),
+      ).toBe(true);
+      expect(crossResult.files["compute.tf"]).not.toContain('resource "');
+      expect(crossResult.files["outputs.tf"]).not.toContain('output "');
+    },
+  );
+
+  it.each(Object.entries(packs))("%s excludes stateful units from duplicate checks", (_n, pack) => {
+    const ir = enrichedIRSchema.parse({
+      meta: { name: "probe" },
+      compute: [
+        { name: "legacy.one", source: "compose", kind: "stateful", image: "postgres:16" },
+        { name: "legacy-one", source: "compose", kind: "stateful", image: "postgres:16" },
+      ],
+    });
+    const { files, diagnostics } = pack.render(ir);
+    expect(diagnostics.some((d) => d.severity === "error")).toBe(false);
+    expect(files["compute.tf"]).toContain('section "stateful" failed to render');
+  });
+});
+
+describe("Azure ingress outputs and subnet CIDR (F22/F23)", () => {
+  it("omits service fqdn outputs unless a public TCP port creates ingress", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "probe" },
+      compute: [
+        {
+          name: "dns",
+          source: "compose",
+          kind: "web",
+          image: "dns:1",
+          ports: [{ host: 5353, container: 5353, protocol: "udp", public: true }],
+        },
+      ],
+    });
+    const { files } = azureRulePack.render(enriched(azureRulePack.rules, ir));
+    expect(files["compute.tf"]).not.toContain("ingress {");
+    expect(files["outputs.tf"]).not.toContain("service_");
+  });
+
+  it("derives subnet address prefixes from var.vpc_cidr", () => {
+    const { files } = azureRulePack.render(enriched(azureRulePack.rules));
+    const network = files["network.tf"] ?? "";
+    expect(network).toContain("[cidrsubnet(var.vpc_cidr, 8, 1)]");
+    expect(network).not.toContain("10.0.1.0/24");
+  });
+});
+
+describe("Azure Container Apps cpu/memory snapping (S6-15)", () => {
+  it("snaps unsupported CPU/memory combinations and reports diagnostics", () => {
+    const ir = projectIRSchema.parse({
+      meta: { name: "probe" },
+      compute: [
+        {
+          name: "tiny",
+          source: "compose",
+          kind: "worker",
+          image: "node:20",
+          cpu: 0.3,
+          memoryMb: 700,
+        },
+        {
+          name: "requested",
+          source: "compose",
+          kind: "worker",
+          image: "node:20",
+          cpu: 1,
+          memoryMb: 1024,
+        },
+        {
+          name: "ok",
+          source: "compose",
+          kind: "worker",
+          image: "node:20",
+          cpu: 0.5,
+          memoryMb: 1024,
+        },
+      ],
+    });
+    const { files, diagnostics } = azureRulePack.render(enriched(azureRulePack.rules, ir));
+    const compute = files["compute.tf"] ?? "";
+    const block = (label: string) =>
+      (compute.split(`resource "azurerm_container_app" "${label}"`)[1] ?? "").split(
+        'resource "',
+      )[0] ?? "";
+    expect(block("tiny")).toContain("cpu    = 0.5");
+    expect(block("tiny")).toContain('memory = "1024Mi"');
+    expect(block("requested")).toContain("cpu    = 1");
+    expect(block("requested")).toContain('memory = "2048Mi"');
+    expect(block("ok")).toContain("cpu    = 0.5");
+    expect(block("ok")).toContain('memory = "1024Mi"');
+    expect(
+      diagnostics.some(
+        (d) =>
+          d.message ===
+          '"tiny": requested Container Apps CPU/memory is not a supported combination — snapped cpu 0.3 → 0.5, memory 700MiB → 1024MiB',
+      ),
+    ).toBe(true);
+    expect(
+      diagnostics.some(
+        (d) =>
+          d.message ===
+          '"requested": requested Container Apps CPU/memory is not a supported combination — snapped memory 1024MiB → 2048MiB',
+      ),
+    ).toBe(true);
+    expect(diagnostics.some((d) => d.message.startsWith('"ok":'))).toBe(false);
+  });
+});
