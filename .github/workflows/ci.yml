@@ -48,7 +48,7 @@ jobs:
         run: node dist/bin.js --help
 
       - name: Audit dependencies (high+)
-        run: npx audit-ci --audit-level=high
+        run: npx audit-ci --high
 
   terraform-verification:
     name: Terraform · ${{ matrix.provider }}
