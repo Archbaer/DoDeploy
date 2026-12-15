@@ -43,7 +43,7 @@ No provider lock/hashes are generated; Terraform initializes against the provide
 | --- | --- |
 | Locked npm install | `npm ci` from `package-lock.json`; CI matrix Node 22.12.0 and 24. |
 | Exact dependency versions | `scripts/check-exact-versions.mjs` rejects non-`x.y.z` specs; `scripts/check-engines.mjs` verifies declared Node engine satisfies production dependency engines. |
-| npm vulnerability audit | Quality job runs `npx audit-ci --audit-level=high`. |
+| npm vulnerability audit | Quality job runs `npx audit-ci --high`. |
 | Locked Rust builds | CI uses `cargo test --locked`, `cargo clippy --all-targets --locked`, `cargo build --release --locked`; `rust/Cargo.lock` is committed. |
 | Cargo deny | `rust/deny.toml`: deny yanked advisories, deny unknown registries/git sources, allow-list licenses, warn multiple crate versions; CI runs `cargo deny check advisories bans sources licenses`. |
 | OSV scan | CI `scan` job runs OSV scanner v2.6.0 on `package-lock.json`, `rust/Cargo.lock`, and recursive `./`. |

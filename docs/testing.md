@@ -10,7 +10,7 @@ DoDeploy has four main verification layers: TypeScript unit/integration tests, R
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.ts` via `vitest.terraform.config.ts`; Terraform 1.9.8 required (CI also verifies Python 3 availability). |
 | Rust tests | `cd rust && cargo test --locked` | 56 tests currently, embedded in modules (compose, IR, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
 | Golden parity | `npm run test:golden` / `npm run test:golden:rust` | 78 cases shared between TS and Rust; exact stdout, stderr, exit status, and generated files. |
-| Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome, `tsc --noEmit`, Vitest coverage, build. CI adds CLI smoke and `audit-ci --audit-level=high`. |
+| Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome, `tsc --noEmit`, Vitest coverage, build. CI adds CLI smoke and `audit-ci --high`. |
 | Benchmark (optional) | `npm run bench` / `node scripts/bench.mjs --runner rust` | Startup and small-fixture generation latency; not a CI gate. |
 
 ## TypeScript tests
