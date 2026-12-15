@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","provider":"aws","diagnostics":[{"code":"render.failed","stage":"render","severity":"error","message":"service names \"foo-bar\" and \"foo_bar\" both sanitize to Terraform label \"foo-bar\" — rename one of them"}],"recommendations":[],"files":[],"deferred":[]}

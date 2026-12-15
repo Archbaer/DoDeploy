@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"analyze","status":"error","provider":"aws","diagnostics":[{"code":"input.invalid","stage":"parse","severity":"error","message":"not a valid compose file — services: Invalid input: expected record, received undefined"}],"recommendations":[],"files":[],"deferred":[]}
