@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="510" viewBox="0 0 1360 510" role="img" aria-labelledby="title desc">
+  <title id="title">DoDeploy Terraform generation</title>
+  <desc id="desc">DoDeploy writes six Terraform files and lists secret configuration deferred for review.</desc>
+  <rect width="1360" height="510" rx="14" fill="#0b0f19" stroke="#394252"/>
+  <path d="M14 0h1332a14 14 0 0 1 14 14v48H0V14A14 14 0 0 1 14 0Z" fill="#202938"/>
+  <circle cx="25" cy="31" r="5" fill="#8290a5"/>
+  <circle cx="43" cy="31" r="5" fill="#8290a5"/>
+  <circle cx="61" cy="31" r="5" fill="#8290a5"/>
+  <text x="84" y="37" fill="#c1cad8" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="17">DoDeploy · generated Terraform</text>
+  <g font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="17" xml:space="preserve">
+    <text x="28" y="105" fill="#58d7e8">$ dodeploy generate compose.yaml --provider aws</text>
+    <text x="28" y="158" fill="#e7eaf0">Written 6 files to dodeploy-infra/</text>
+    <text x="52" y="190" fill="#aeb8c8">providers.tf   variables.tf   network.tf</text>
+    <text x="52" y="220" fill="#aeb8c8">compute.tf     data.tf        outputs.tf</text>
+    <text x="28" y="276" fill="#e7eaf0">5 recommendations (see `dodeploy analyze`).</text>
+    <text x="28" y="322" fill="#f2c66d">2 items were deferred:</text>
+    <text x="52" y="355" fill="#e7eaf0">• DATABASE_URL needs manual Secrets Manager injection.</text>
+    <text x="52" y="386" fill="#e7eaf0">• REDIS_URL needs manual Secrets Manager injection.</text>
+    <text x="28" y="438" fill="#f2c66d">Review TODO items before running terraform apply.</text>
+    <text x="28" y="482" fill="#58d7e8">Next: cd dodeploy-infra &amp;&amp; terraform init &amp;&amp; terraform plan</text>
+  </g>
+</svg>

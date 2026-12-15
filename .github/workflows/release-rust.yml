@@ -1,0 +1,273 @@
+name: release-rust
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (for example v0.3.2). Must match rust/Cargo.toml."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Resolve and validate version and tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=$(awk '
+            /^\[package\]/ { in_package = 1; next }
+            /^\[/ { in_package = 0 }
+            in_package && /^version[[:space:]]*=/ {
+              line = $0
+              sub(/^version[[:space:]]*=[[:space:]]*"/, "", line)
+              sub(/".*$/, "", line)
+              print line
+              exit
+            }
+          ' rust/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::could not read version from rust/Cargo.toml"
+            exit 1
+          fi
+          case "$version" in
+            *[!0-9A-Za-z.+-]*)
+              echo "::error::invalid version in rust/Cargo.toml: $version"
+              exit 1
+              ;;
+          esac
+
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="v${version}"
+          fi
+          if [ "$tag" != "v${version}" ]; then
+            echo "::error::tag '$tag' does not match rust/Cargo.toml version 'v${version}'"
+            exit 1
+          fi
+
+          sha=$(git rev-parse HEAD)
+          if ! tag_refs=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}"); then
+            echo "::error::could not query tags from origin"
+            exit 1
+          fi
+          remote_tag_sha=$(printf '%s\n' "$tag_refs" | awk '/\^\{\}$/ { sha = $1 } END { print sha }')
+          if [ -z "$remote_tag_sha" ]; then
+            remote_tag_sha=$(printf '%s\n' "$tag_refs" | awk 'NF { print $1; exit }')
+          fi
+          if [ -n "$remote_tag_sha" ] && [ "$remote_tag_sha" != "$sha" ]; then
+            echo "::error::tag '$tag' already points to $remote_tag_sha, not checked-out commit $sha; dispatch with tag '$tag' or bump rust/Cargo.toml"
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            cross: false
+            smoke: true
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            cross: false
+            smoke: true
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            cross: true
+            smoke: true
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-musl
+            cross: true
+            smoke: false
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      ASSET: dodeploy-v${{ needs.prepare.outputs.version }}-${{ matrix.target }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: ${{ matrix.target }}
+
+      - name: Install cross
+        if: ${{ matrix.cross }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build (native)
+        if: ${{ !matrix.cross }}
+        working-directory: rust
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Build (Linux musl via cross)
+        if: ${{ matrix.cross }}
+        working-directory: rust
+        run: cross build --release --locked --target "$TARGET"
+
+      - name: Verify binary version
+        if: ${{ matrix.smoke }}
+        run: |
+          set -euo pipefail
+          actual=$("rust/target/${TARGET}/release/dodeploy" --version)
+          if [ "$actual" != "dodeploy ${VERSION}" ]; then
+            echo "::error::unexpected version output: $actual (expected dodeploy ${VERSION})"
+            exit 1
+          fi
+
+      - name: Package release asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist/package
+          cp "rust/target/${TARGET}/release/dodeploy" dist/package/dodeploy
+          chmod 0755 dist/package/dodeploy
+          tar -C dist/package -czf "dist/${ASSET}" dodeploy
+          if [ "$(tar -tzf "dist/${ASSET}")" != "dodeploy" ]; then
+            echo "::error::archive contains unexpected entries"
+            exit 1
+          fi
+          ls -l "dist/${ASSET}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/${{ env.ASSET }}
+
+      - name: Upload release asset artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/${{ env.ASSET }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release and formula
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Use the workflow ref for packaging scripts so existing tags can be backfilled.
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            asset="dodeploy-v${VERSION}-${target}.tar.gz"
+            if [ ! -f "$asset" ]; then
+              echo "::error::missing release asset: $asset"
+              exit 1
+            fi
+          done
+          sha256sum dodeploy-v"${VERSION}"-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Render Homebrew formula
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node packaging/render-homebrew-formula.mjs \
+            --version "$VERSION" \
+            --checksums dist/SHA256SUMS \
+            --output dist/dodeploy.rb
+          cat dist/dodeploy.rb
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$SHA" --generate-notes || gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" dist/dodeploy-v*.tar.gz dist/SHA256SUMS dist/dodeploy.rb --clobber
+
+      - name: Update Homebrew tap (optional)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not configured; skipping tap update. The formula remains an asset on the GitHub Release."
+            exit 0
+          fi
+
+          repo="Archbaer/homebrew-tap"
+          formula_path="Formula/dodeploy.rb"
+          api="repos/${repo}/contents/${formula_path}"
+          encoded=$(base64 < dist/dodeploy.rb | tr -d '\n')
+
+          if existing=$(GH_TOKEN="$HOMEBREW_TAP_TOKEN" gh api "$api" 2>/dev/null); then
+            sha=$(printf '%s' "$existing" | jq -r '.sha')
+            current=$(printf '%s' "$existing" | jq -r '.content' | tr -d '\n' | base64 -d)
+            if [ "$current" = "$(cat dist/dodeploy.rb)" ]; then
+              echo "Homebrew tap formula is already up to date."
+              exit 0
+            fi
+            GH_TOKEN="$HOMEBREW_TAP_TOKEN" gh api --method PUT "$api" \
+              -f message="Update dodeploy to ${VERSION}" \
+              -f content="$encoded" \
+              -f sha="$sha" \
+              -f branch=main >/dev/null
+          else
+            GH_TOKEN="$HOMEBREW_TAP_TOKEN" gh api --method PUT "$api" \
+              -f message="Add dodeploy ${VERSION}" \
+              -f content="$encoded" \
+              -f branch=main >/dev/null
+          fi
+          echo "Updated Archbaer/homebrew-tap Formula/dodeploy.rb."

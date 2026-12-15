@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"analyze","status":"error","provider":"aws","diagnostics":[{"code":"input.invalid","stage":"parse","severity":"error","message":"invalid YAML: Missing closing \"quote at line 4, column 1:\n\n    image: \"unclosed\n\n^\n"}],"recommendations":[],"files":[],"deferred":[]}

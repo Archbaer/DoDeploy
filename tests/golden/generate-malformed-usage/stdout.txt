@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","diagnostics":[{"code":"cli.usage_error","stage":"cli","severity":"error","message":"error: option '--budget <level>' argument missing"}],"recommendations":[],"files":[],"deferred":[]}
