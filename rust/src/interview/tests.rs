@@ -31,6 +31,26 @@ fn compose_ir(name: &str) -> ProjectIR {
     }
 }
 
+fn compute_unit(name: &str, kind: ComputeKind) -> ComputeUnit {
+    ComputeUnit {
+        name: name.into(),
+        source: Source::Compose,
+        kind,
+        target: None,
+        image: Some("nginx".into()),
+        build_context: None,
+        ports: Vec::new(),
+        cpu: None,
+        memory_mb: None,
+        env: Default::default(),
+        secrets: Vec::new(),
+        command: None,
+        entrypoint: None,
+        healthcheck: None,
+        depends_on: Vec::new(),
+    }
+}
+
 fn scripted(responses: Vec<ScriptedResponse>) -> ScriptedDriver {
     ScriptedDriver::new(responses)
 }
@@ -344,6 +364,48 @@ fn compose_interview_fills_gaps_and_marks_source_mixed() {
 fn compose_interview_keeps_source_compose_when_nothing_changes() {
     let mut driver = scripted(vec![
         "balanced".into(),
+        "  us-east-1  ".into(),
+        true.into(),
+        false.into(),
+        false.into(),
+    ]);
+    let mut ir = compose_ir("shop");
+    ir.compute.push(ComputeUnit {
+        name: "web".into(),
+        source: Source::Compose,
+        kind: ComputeKind::Web,
+        target: Some(ComputeTarget::Fargate),
+        image: Some("nginx".into()),
+        build_context: None,
+        ports: vec![Port {
+            container: 80,
+            host: Some(80),
+            protocol: Protocol::Tcp,
+            public: true,
+        }],
+        cpu: None,
+        memory_mb: None,
+        env: Default::default(),
+        secrets: Vec::new(),
+        command: None,
+        entrypoint: None,
+        healthcheck: None,
+        depends_on: Vec::new(),
+    });
+    let result = run_interview(&ir, &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, .. } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.meta.source, Source::Compose);
+    assert_eq!(value.meta.region, "us-east-1");
+    assert!(value.compute[0].ports[0].public);
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn compose_interview_marks_source_mixed_when_target_changes() {
+    let mut driver = scripted(vec![
+        "balanced".into(),
         "us-east-1".into(),
         "fargate".into(),
         true.into(),
@@ -377,8 +439,8 @@ fn compose_interview_keeps_source_compose_when_nothing_changes() {
     let InterviewResult::Ok { value, .. } = result else {
         panic!("expected successful interview");
     };
-    assert_eq!(value.meta.source, Source::Compose);
-    assert!(value.compute[0].ports[0].public);
+    assert_eq!(value.meta.source, Source::Mixed);
+    assert_eq!(value.compute[0].target, Some(ComputeTarget::Fargate));
     assert!(driver.exhausted());
 }
 
@@ -491,11 +553,12 @@ fn scripted_driver_validates_offered_select_values() {
         InterviewError::Failed(ref message) if message.contains("was not offered")
     ));
 
+    let confirm = Question::confirm("public-ports", "Keep public ports?", "why", true);
     let mut empty_driver = scripted(vec![]);
-    let error = empty_driver.ask_confirm(&question).unwrap_err();
+    let error = empty_driver.ask_confirm(&confirm).unwrap_err();
     assert!(matches!(
         error,
-        InterviewError::Failed(ref message) if message.contains("no scripted response left")
+        InterviewError::Failed(ref message) if message.contains("no scripted response left for confirm")
     ));
 }
 
@@ -514,7 +577,7 @@ fn generate_rejects_empty_project_name_before_interview() {
             preview: false,
         };
         match generate_project_with_driver(&options, Some(&mut driver)) {
-            GenerateDriverOutcome::Outcome(GenerateOutcome::Error { diagnostics }) => {
+            GenerateDriverOutcome::Outcome(GenerateOutcome::Error { diagnostics, .. }) => {
                 assert!(
                     diagnostics[0]
                         .message
@@ -773,6 +836,390 @@ fn ndjson_protocol_eof_emits_structured_error() {
     assert_eq!(lines[1]["type"], "error");
     assert_eq!(lines[1]["id"], "region");
     assert_eq!(lines[1]["code"], "interview.eof");
+}
+
+#[test]
+fn greenfield_apprunner_downgrades_when_public_ports_declined() {
+    let mut driver = scripted(vec![
+        "aws".into(),
+        "balanced".into(),
+        "us-east-1".into(),
+        true.into(),
+        "api".into(),
+        "web".into(),
+        "pushed".into(),
+        "public.ecr.aws/example/api:1".into(),
+        true.into(),
+        "8080".into(),
+        "apprunner".into(),
+        false.into(),
+        false.into(),
+        false.into(),
+        "".into(),
+        false.into(),
+        false.into(),
+        true.into(),
+    ]);
+    let options = GenerateOptions {
+        compose_path: None,
+        spec_path: None,
+        provider: None,
+        budget: None,
+        project_name: Some("demo"),
+        out_dir: "unused",
+        interview: true,
+        preview: true,
+    };
+    match generate_project_with_driver(&options, Some(&mut driver)) {
+        GenerateDriverOutcome::Outcome(GenerateOutcome::Success { preview, .. }) => {
+            let preview = preview.expect("preview files");
+            assert!(!preview.contains_key("apprunner.tf"));
+            for content in preview.values() {
+                assert!(!content.contains("aws_apprunner_service"));
+                assert!(!content.contains("service_url"));
+            }
+        }
+        _ => panic!("expected preview success"),
+    }
+    let final_review = driver
+        .questions
+        .iter()
+        .find(|question| question.id == "final-review")
+        .expect("final review prompt");
+    assert!(final_review.prompt.contains("api (web, fargate)"));
+    assert!(final_review.prompt.contains("public ingress no"));
+    assert!(!final_review.prompt.contains("apprunner"));
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn greenfield_build_context_is_trimmed_and_blank_is_deferred() {
+    let mut trimmed_driver = scripted(vec![
+        "aws".into(),
+        "balanced".into(),
+        "us-east-1".into(),
+        true.into(),
+        "api".into(),
+        "worker".into(),
+        "build".into(),
+        "  ./api  ".into(),
+        "fargate".into(),
+        false.into(),
+        false.into(),
+        false.into(),
+        "".into(),
+        false.into(),
+        true.into(),
+    ]);
+    let result = run_interview(&interview_ir("trimmed"), &mut trimmed_driver, None, None).unwrap();
+    let InterviewResult::Ok { value, .. } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.compute[0].build_context.as_deref(), Some("./api"));
+
+    let mut blank_driver = scripted(vec![
+        "aws".into(),
+        "balanced".into(),
+        "us-east-1".into(),
+        true.into(),
+        "api".into(),
+        "worker".into(),
+        "build".into(),
+        "   ".into(),
+        "fargate".into(),
+        false.into(),
+        false.into(),
+        false.into(),
+        "".into(),
+        false.into(),
+        true.into(),
+    ]);
+    let result = run_interview(&interview_ir("blank"), &mut blank_driver, None, None).unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.compute[0].build_context, None);
+    assert_eq!(value.compute[0].image, None);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item.message.contains("image build/push"))
+    );
+    assert!(blank_driver.exhausted());
+}
+
+#[test]
+fn interview_validation_rejects_blank_build_context_and_duplicate_names() {
+    let mut ir = interview_ir("demo");
+    let mut api = compute_unit("api", ComputeKind::Web);
+    api.source = Source::Interview;
+    api.image = None;
+    api.build_context = Some("   ".into());
+    let mut sanitized = compute_unit("API", ComputeKind::Worker);
+    sanitized.source = Source::Interview;
+    sanitized.image = None;
+    let mut uploads_compute = compute_unit("uploads", ComputeKind::Worker);
+    uploads_compute.source = Source::Interview;
+    uploads_compute.image = None;
+    ir.compute.push(api);
+    ir.compute.push(sanitized);
+    ir.compute.push(uploads_compute);
+    ir.datastores.push(crate::ir::Datastore {
+        name: "api".into(),
+        engine: DatastoreEngine::Postgres,
+        version: None,
+        detected: false,
+    });
+    ir.storage.push(crate::ir::StorageNode {
+        name: "uploads".into(),
+        kind: StorageKind::Uploads,
+        source: Source::Interview,
+        shared_by: Vec::new(),
+        size_gb: None,
+    });
+    let issues = validate_interview_ir(&ir);
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("compute.0.buildContext")),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("collides") && issue.contains("\"api\"")),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("duplicate name") && issue.contains("\"api\"")),
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.contains("duplicate name") && issue.contains("\"uploads\"")),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn compose_adaptive_service_names_deduplicates_and_handles_sanitized_collisions() {
+    let mut driver = scripted(vec![
+        "balanced".into(),
+        "us-east-1".into(),
+        "containers".into(),
+        "api, api, web_a, web-a".into(),
+        "worker".into(),
+        "fargate".into(),
+        "fargate".into(),
+        false.into(),
+        false.into(),
+    ]);
+    let result = run_interview(&compose_ir("shop"), &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(
+        value
+            .compute
+            .iter()
+            .map(|unit| unit.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["api", "web_a"]
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| { item.message.contains("duplicate service name \"api\"") })
+    );
+    assert!(diagnostics.iter().any(|item| {
+        item.message.contains("\"web-a\"")
+            && item.message.contains("\"web_a\"")
+            && item.message.contains("sanitization")
+    }));
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn compose_adaptive_need_database_avoids_existing_compute_name_collision() {
+    let mut driver = scripted(vec![
+        "balanced".into(),
+        "us-east-1".into(),
+        true.into(),
+        "postgres".into(),
+        false.into(),
+    ]);
+    let mut ir = compose_ir("shop");
+    let mut existing = compute_unit("postgres", ComputeKind::Worker);
+    existing.target = Some(ComputeTarget::Fargate);
+    ir.compute.push(existing);
+    let result = run_interview(&ir, &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.datastores.len(), 1);
+    assert_ne!(value.datastores[0].name, "postgres");
+    assert_eq!(value.datastores[0].name, "postgres-2");
+    assert!(diagnostics.iter().any(|item| {
+        item.message.contains("datastore name \"postgres\"")
+            && item.message.contains("already used")
+    }));
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn compose_adaptive_stateful_units_emit_deferred_warning() {
+    let mut driver = scripted(vec![
+        "balanced".into(),
+        "us-east-1".into(),
+        "vms".into(),
+        "api".into(),
+        false.into(),
+        false.into(),
+    ]);
+    let result = run_interview(&compose_ir("legacy"), &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.compute[0].kind, ComputeKind::Stateful);
+    assert!(diagnostics.iter().any(|item| {
+        item.message
+            .contains("stateful service \"api\" is deferred")
+    }));
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn clack_driver_maps_not_connected_to_non_cancelled_error() {
+    let error = super::human::map_error(std::io::Error::from(std::io::ErrorKind::NotConnected));
+    assert!(
+        matches!(error, InterviewError::Failed(ref message) if message.contains("terminal")),
+        "unexpected error: {error:?}"
+    );
+    let cancelled = super::human::map_error(std::io::Error::from(std::io::ErrorKind::Interrupted));
+    assert!(matches!(cancelled, InterviewError::Cancelled(_)));
+}
+
+#[test]
+fn compose_interview_marks_source_mixed_on_budget_change() {
+    let mut driver = scripted(vec![
+        "production".into(),
+        "us-east-1".into(),
+        false.into(),
+        false.into(),
+    ]);
+    let mut ir = compose_ir("shop");
+    let mut worker = compute_unit("worker", ComputeKind::Worker);
+    worker.target = Some(ComputeTarget::Fargate);
+    ir.compute.push(worker);
+    let result = run_interview(&ir, &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, .. } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.meta.budget, Budget::Production);
+    assert_eq!(value.meta.source, Source::Mixed);
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn compose_interview_marks_source_mixed_on_provider_and_default_region_change() {
+    let mut driver = scripted(vec!["us-central1".into(), false.into(), false.into()]);
+    let mut ir = compose_ir("shop");
+    ir.compute.push(compute_unit("worker", ComputeKind::Worker));
+    let result = run_interview(
+        &ir,
+        &mut driver,
+        Some(ProviderId::Gcp),
+        Some(Budget::Balanced),
+    )
+    .unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert_eq!(value.meta.provider, ProviderId::Gcp);
+    assert_eq!(value.meta.region, "us-central1");
+    assert_eq!(value.meta.source, Source::Mixed);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item.message.contains("Cloud Run job"))
+    );
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn declining_keep_volumes_removes_persistent_volume_deferred_warning() {
+    let mut driver = scripted(vec![
+        "aws".into(),
+        "balanced".into(),
+        "us-east-1".into(),
+        true.into(),
+        "api".into(),
+        "worker".into(),
+        "unknown".into(),
+        "fargate".into(),
+        true.into(),
+        "data".into(),
+        false.into(),
+        false.into(),
+        "".into(),
+        false.into(),
+        false.into(),
+        true.into(),
+    ]);
+    let result = run_interview(&interview_ir("volumes"), &mut driver, None, None).unwrap();
+    let InterviewResult::Ok { value, diagnostics } = result else {
+        panic!("expected successful interview");
+    };
+    assert!(value.storage.is_empty());
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item.message.contains("volume \"data\" skipped"))
+    );
+    assert!(!diagnostics.iter().any(|item| {
+        item.severity == crate::ir::DiagnosticSeverity::Warning
+            && item.message.contains("persistent volume for")
+    }));
+    let final_review = driver
+        .questions
+        .iter()
+        .find(|question| question.id == "final-review")
+        .expect("final review prompt");
+    assert!(!final_review.prompt.contains("persistent volume"));
+    assert!(driver.exhausted());
+}
+
+#[test]
+fn catalog_state_questions_report_current_ir_counts() {
+    let meta = Meta::new("demo", Source::Compose);
+    let workload = super::catalog::question_workload(&meta, 2, 3, 1);
+    let names = super::catalog::question_service_names(&meta, 2, 3, 1);
+    let kind = super::catalog::question_service_type(&meta, 2, 3, 1);
+    for question in [workload, names, kind] {
+        assert_eq!(question.state["services"], 2);
+        assert_eq!(question.state["datastores"], 3);
+        assert_eq!(question.state["storage"], 1);
+    }
+}
+
+#[test]
+fn provider_question_does_not_claim_azure_emits_key_vault() {
+    let question =
+        super::catalog::question_provider(&Meta::new("demo", Source::Interview), 0, 0, 0);
+    let details = question.details.join(" ");
+    assert!(details.contains("Key Vault references remain deferred"));
+    assert!(!details.contains("Azure renders Container Apps, Flexible Server and Key Vault"));
+    let azure = question
+        .options
+        .iter()
+        .find(|option| option.value == "azure")
+        .expect("azure option");
+    let hint = azure.hint.as_deref().unwrap_or_default();
+    assert!(!hint.contains("Key Vault"));
+    assert!(hint.contains("Blob storage"));
 }
 
 #[test]
