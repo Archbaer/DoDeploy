@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","diagnostics":[{"code":"interview.json_unsupported","stage":"interview","severity":"error","message":"--json requires --no-interview; pass --no-interview with explicit --provider/--budget/--name"}],"recommendations":[],"files":[],"deferred":[]}

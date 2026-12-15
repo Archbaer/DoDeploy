@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="600" viewBox="0 0 1360 600" role="img" aria-labelledby="title desc">
+  <title id="title">DoDeploy guided setup</title>
+  <desc id="desc">Example terminal transcript showing provider, budget, service, image, port, and configuration review prompts.</desc>
+  <rect width="1360" height="600" rx="14" fill="#0b0f19" stroke="#394252"/>
+  <path d="M14 0h1332a14 14 0 0 1 14 14v48H0V14A14 14 0 0 1 14 0Z" fill="#202938"/>
+  <circle cx="25" cy="31" r="5" fill="#8290a5"/>
+  <circle cx="43" cy="31" r="5" fill="#8290a5"/>
+  <circle cx="61" cy="31" r="5" fill="#8290a5"/>
+  <text x="84" y="37" fill="#c1cad8" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="17">DoDeploy · guided setup</text>
+  <g font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="17" xml:space="preserve">
+    <text x="28" y="105" fill="#58d7e8">$ dodeploy generate</text>
+    <text x="28" y="153" fill="#e7eaf0">◆  Target cloud provider?</text>
+    <text x="52" y="184" fill="#e7eaf0">● AWS (ECS Fargate, RDS, ElastiCache, S3…)</text>
+    <text x="52" y="214" fill="#aeb8c8">○ Google Cloud</text>
+    <text x="52" y="244" fill="#aeb8c8">○ Azure</text>
+    <text x="52" y="274" fill="#8491a4">↑/↓ to navigate · Enter: confirm</text>
+    <text x="28" y="326" fill="#e7eaf0">◆  What matters most for this deployment?</text>
+    <text x="52" y="357" fill="#aeb8c8">○ Lowest cost ($ — single VMs, no HA, dev/hobby)</text>
+    <text x="52" y="387" fill="#e7eaf0">● Balanced</text>
+    <text x="82" y="410" fill="#aeb8c8">$$ — managed where cheap, simple where possible</text>
+    <text x="52" y="440" fill="#aeb8c8">○ Production-grade</text>
+    <text x="28" y="480" fill="#e7eaf0">◆  Service "api" — compatible run target?</text>
+    <text x="52" y="511" fill="#e7eaf0">● ECS Fargate</text>
+    <text x="52" y="541" fill="#aeb8c8">○ EC2 box</text>
+    <text x="28" y="579" fill="#58d7e8">Review configuration before generating Terraform</text>
+  </g>
+</svg>

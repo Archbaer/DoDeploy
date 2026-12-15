@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","provider":"aws","diagnostics":[{"code":"input.invalid","stage":"normalize","severity":"error","message":"normalized IR failed validation: compute.0.ports.0.host: Too big: expected number to be <=65535"}],"recommendations":[],"files":[],"deferred":[]}

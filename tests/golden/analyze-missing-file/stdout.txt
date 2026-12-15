@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"analyze","status":"error","provider":"aws","diagnostics":[{"code":"input.unreadable","stage":"compose","severity":"error","message":"cannot read compose file: missing-compose.yaml"}],"recommendations":[],"files":[],"deferred":[]}

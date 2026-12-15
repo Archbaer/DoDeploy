@@ -74,7 +74,7 @@ jobs:
       - name: Build CLI
         run: npm run build
       - name: Install Terraform 1.9.8
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
@@ -85,7 +85,7 @@ jobs:
           python3 --version
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
       - name: Cache provider plugins
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.terraform.d/plugin-cache
           key: ${{ runner.os }}-${{ runner.arch }}-terraform-1.9.8-${{ matrix.provider }}-${{ hashFiles('tests/terraform/locks/**') }}
@@ -93,13 +93,65 @@ jobs:
         run: npx vitest run --config vitest.terraform.config.ts
       - name: Upload Terraform evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terraform-${{ matrix.provider }}-evidence
           path: |
             terraform-junit.xml
             /tmp/dodeploy-*
           if-no-files-found: warn
+
+  rust:
+    name: Rust · Lint · Test · Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Format check
+        run: cargo fmt --check
+        working-directory: rust
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust
+
+      - name: Test (locked)
+        run: cargo test --locked
+        working-directory: rust
+
+      - name: Build release (locked)
+        run: cargo build --release --locked
+        working-directory: rust
+
+      - name: Golden parity (Rust runner)
+        run: node scripts/golden-parity.mjs --runner rust
+
+  rust-security:
+    name: Rust · Security & licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Check advisories, bans, sources, licenses
+        run: cargo deny check advisories bans sources licenses
+        working-directory: rust
 
   scan:
     name: OSV vulnerability scan
@@ -112,5 +164,6 @@ jobs:
         with:
           scan-args: |-
             --lockfile=package-lock.json
+            --lockfile=rust/Cargo.lock
             --recursive
             ./

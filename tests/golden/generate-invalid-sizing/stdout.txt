@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","provider":"aws","diagnostics":[{"code":"input.invalid","stage":"compose","severity":"error","message":"invalid compose file: not a valid compose file — services.app.deploy.resources.limits.memory: Invalid input: expected string, received number"}],"recommendations":[],"files":[],"deferred":[]}

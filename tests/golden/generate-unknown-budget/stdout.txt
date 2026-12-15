@@ -1,0 +1,1 @@
+{"schemaVersion":"1.0","command":"generate","status":"error","diagnostics":[{"code":"budget.unknown","stage":"input","severity":"error","message":"unknown budget: unlimited (expected cheapest|balanced|production)"}],"recommendations":[],"files":[],"deferred":[]}
