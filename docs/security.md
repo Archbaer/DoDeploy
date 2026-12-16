@@ -55,26 +55,22 @@ No provider lock/hashes are generated; Terraform initializes against the provide
 
 ## Release and installer integrity
 
-### TypeScript npm release (currently published oracle path)
+### Rust release (primary distribution)
 
-`.github/workflows/release.yml` runs after successful CI on `main`, re-runs `npm run ci && npm run test:terraform`, publishes to npm with `--provenance --access public` when the version is not already present (secret `NPM_TOKEN`), publishes to GitHub Packages (automatic `github.token`), and creates a GitHub Release tagged `v<package.json version>`. It skips existing versions/releases idempotently.
+`.github/workflows/release-rust.yml` is the only release workflow; the former TypeScript npm release workflow was removed at cutover.
 
-### Rust release (primary target, cutover pending)
-
-`.github/workflows/release-rust.yml`:
-
-- Tag must equal `v<version>` from `rust/Cargo.toml`; workflow refuses mismatches and refuses an existing tag pointing at a different commit.
+- Tag must equal `v<version>` from `rust/Cargo.toml` and `package.json` must match; workflow refuses mismatches and refuses an existing tag pointing at a different commit.
 - Build jobs run with `contents: read`, `id-token: write`, `attestations: write`, build locked release for four targets (macOS native; Linux musl via `cross`), verify `dodeploy --version` on smoke-enabled targets, package single-binary tarballs, and attach build provenance via `actions/attest-build-provenance`.
-- Publish job generates `SHA256SUMS`, renders the Homebrew formula (`packaging/render-homebrew-formula.mjs`), creates/updates the GitHub Release, and uploads assets idempotently with `gh release upload --clobber`.
-- Homebrew tap update uses optional secret `HOMEBREW_TAP_TOKEN` with contents write access to `Archbaer/homebrew-tap`. Without the secret it skips the tap update; the formula stays a release asset. No secret values are printed.
+- Publish job (`contents: write`, `packages: write`, `id-token: write`) generates `SHA256SUMS`, renders the Homebrew formula (`packaging/render-homebrew-formula.mjs`), creates/updates the GitHub Release, uploads assets idempotently with `gh release upload --clobber`, stages the four built binaries under `vendor/<target>/dodeploy`, and publishes the npm wrapper `@archbaer/dodeploy@<version>` to npmjs (`--provenance --access public`) and GitHub Packages. The wrapper has no runtime npm dependencies.
+- Homebrew tap update uses optional secret `HOMEBREW_TAP_TOKEN` with contents write access to `Archbaer/homebrew-tap`. Without the secret it skips the tap update; the formula stays a release asset and can be copied into the tap manually. No secret values are printed.
 
 Installer (`install.sh`): downloads over HTTPS from GitHub Releases or a supplied base URL, requires a valid 64-hex SHA-256 entry in `SHA256SUMS` for the exact asset, verifies with `sha256sum`, `shasum -a 256`, or `openssl dgst -sha256`, extracts only `dodeploy`, checks target directory is writable, copies to a temp file then `mv -f` into place, and never invokes `sudo`. It optionally appends a PATH line to `.zshrc`/profile unless `--no-modify-path`. Missing/empty checksums, unsupported OS/arch, non-writable directories, and checksum mismatch fail non-zero.
 
 Caveats:
 
 - Checksums and tarballs come from the same release origin (GitHub); use GitHub artifact attestations/provenance verification for stronger supply-chain assurance. TLS/GitHub account security is part of the trust boundary.
-- **macOS Developer ID signing and notarization are not wired.** Linux binaries are unsigned. There is currently no Apple signing/notarization; expect Gatekeeper issues on macOS until conditional signing steps and secrets are added.
-- Release assets/tap publication are pending, not complete; the TypeScript npm release remains the shipped path. Do not treat formula templates or workflows as proof a release is published.
+- **macOS Developer ID signing and notarization are not wired.** Linux binaries are unsigned. Expect Gatekeeper friction on macOS until conditional signing steps and secrets are added.
+- The 1.0.0 release assets are published through the Rust workflow; Homebrew tap publication still depends on the tap repo/secret or manual formula copy. Do not claim Apple signing/notarization.
 
 ## Invariants to preserve when changing code
 
@@ -84,7 +80,7 @@ Caveats:
 4. Object storage/private DB defaults remain private unless the user explicitly opts into public ingress; public exposure stays visible in generated HCL.
 5. Generated HCL changes must pass strict Terraform fmt/init/validate/mock-plan verification and golden parity for both runners.
 6. Release/install changes must keep checksum verification, no `sudo`, minimal workflow permissions, and no secret leakage.
-7. Do not claim macOS signing, notarization, Homebrew tap publication, or Rust release cutover until the corresponding secrets/steps/assets actually exist.
+7. Do not claim macOS signing, notarization, or Homebrew tap publication unless the corresponding secrets/steps/assets exist; the 1.0.0 Rust release is published via `release-rust.yml`.
 
 ## Known limitations
 

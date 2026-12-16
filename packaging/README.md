@@ -2,7 +2,7 @@
 
 ## Release assets
 
-Every release publishes these files under the tag `v<version>` (for example `v0.3.2`), where `<version>` is the `version` in `rust/Cargo.toml`:
+Every release publishes files under tag `v<version>` (for example `v1.0.0`) where `<version>` is `rust/Cargo.toml` version:
 
 | Target | Asset |
 | --- | --- |
@@ -11,43 +11,37 @@ Every release publishes these files under the tag `v<version>` (for example `v0.
 | Linux x86_64 | `dodeploy-v<version>-x86_64-unknown-linux-musl.tar.gz` |
 | Linux arm64 | `dodeploy-v<version>-aarch64-unknown-linux-musl.tar.gz` |
 
-Each tarball contains a single executable named `dodeploy`. Linux binaries are statically linked against musl, so they have no glibc version requirement. The release also carries:
+Each tarball contains only executable `dodeploy`. Linux binaries use musl and have no glibc requirement. The release also carries `SHA256SUMS`, rendered `dodeploy.rb`, and build provenance attestations.
 
-- `SHA256SUMS` — SHA-256 hashes for the four tarballs in `sha256sum` format.
-- `dodeploy.rb` — generated Homebrew formula pointing at the assets above.
-- GitHub artifact attestations for each tarball, generated with `actions/attest-build-provenance`.
+The npm wrapper package (`bin/dodeploy.js`) bundles the four binaries under `vendor/<target>/dodeploy` and selects the platform at runtime; it has no runtime dependencies.
 
 ## Workflow
 
-`.github/workflows/release-rust.yml` runs on:
-
-- Pushes of `v*` tags.
-- `workflow_dispatch` with an optional `tag` input (for example `v0.3.2`) to rebuild an existing tag's assets.
-
-The tag must equal `v<version>` from `rust/Cargo.toml`. A dispatch with an empty `tag` checks out the selected ref, derives `v<version>`, and refuses to run if that tag already exists at a different commit; dispatch with an explicit `tag` to backfill an existing tag that contains `rust/Cargo.toml`. This workflow is independent of the TypeScript npm release workflow and uploads assets to an existing GitHub Release idempotently with `gh release upload --clobber`. Once Rust is the primary release, keep the tag and `rust/Cargo.toml` versions in lockstep.
+`.github/workflows/release-rust.yml` runs on pushes of `v*` tags and on `workflow_dispatch` with optional `tag` input. The tag must equal `v<version>` from `rust/Cargo.toml`; `package.json` version must match too.
 
 Build matrix:
 
-- `macos-15` → `aarch64-apple-darwin` (native)
-- `macos-15-intel` → `x86_64-apple-darwin` (native)
-- `ubuntu-22.04` → `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (via `cross` in Docker)
+- `macos-15` -> `aarch64-apple-darwin` (native)
+- `macos-15-intel` -> `x86_64-apple-darwin` (native)
+- `ubuntu-22.04` -> `x86_64-unknown-linux-musl` (via `cross`)
+- `ubuntu-22.04` -> `aarch64-unknown-linux-musl` (via `cross`)
 
-Build jobs only get `contents: read`, `id-token: write`, and `attestations: write` for provenance. The publish job gets `contents: write`.
+Build jobs have `contents: read`, `id-token: write`, `attestations: write`. The publish job has `contents: write`, `packages: write`, `id-token: write`.
 
-### Homebrew tap automation
+Publish job: verifies all four assets, generates `SHA256SUMS`, renders `dodeploy.rb`, creates or updates the GitHub Release, uploads assets idempotently, stages binaries under `vendor/`, publishes the npm wrapper to npmjs and GitHub Packages, and optionally updates `Archbaer/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is present.
 
-The workflow always renders `dodeploy.rb` and attaches it to the GitHub Release. If the repository secret `HOMEBREW_TAP_TOKEN` is configured (a token with contents write access to `Archbaer/homebrew-tap`), the workflow also creates or updates `Formula/dodeploy.rb` there on branch `main`. Without the secret, copy the release's `dodeploy.rb` into the tap manually:
+### Homebrew tap
 
 ```sh
 brew tap archbaer/tap
 brew install dodeploy
 ```
 
-The formula installs the prebuilt tarball (`bin.install "dodeploy"`) and tests `dodeploy --version`. It does not include a source-build fallback or Homebrew bottles in this first wave.
+If `HOMEBREW_TAP_TOKEN` is unset, the formula remains a GitHub Release asset and must be copied into the tap manually. The formula installs the prebuilt binary (`bin.install "dodeploy"`), tests `dodeploy --version`, and has no source-build fallback or bottles.
 
-### Signing and notarization
+### Signing
 
-There is no fake signing. macOS Developer ID signing and notarization are not wired because they require Apple secrets; add conditional signing/notarization steps using repository secrets before publicly announcing macOS downloads. Linux binaries are unsigned; checksum verification, GitHub artifact attestations, and GitHub Release provenance are the integrity mechanisms for now.
+macOS Developer ID signing/notarization is not wired; Linux binaries are unsigned. Integrity relies on SHA-256 checksums, GitHub artifact attestations, npm provenance, and release provenance.
 
 ## Install script
 
@@ -55,11 +49,4 @@ There is no fake signing. macOS Developer ID signing and notarization are not wi
 curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh | sh
 ```
 
-Options:
-
-- `--version VERSION` — install a specific release (default: latest GitHub Release, resolved from the `/releases/latest` redirect).
-- `--dir DIR` — install directory (default: `~/.local/bin`).
-- `--base-url URL` — base URL containing `SHA256SUMS` and the tarballs; requires a concrete version via `--version` or `DODEPLOY_VERSION`. Supports HTTP(S) and `file://` URLs. `DODEPLOY_BASE_URL` is the environment equivalent.
-- `--no-modify-path` — do not append the install directory to the shell profile. Otherwise the script adds an `export PATH=...` line to `.zshrc`, `.bash_profile`/`.bashrc`, or `.profile` when the directory is not already on `PATH`.
-
-`DODEPLOY_VERSION` defaults `--version`. The script detects OS and architecture, downloads `SHA256SUMS` and the matching tarball, verifies SHA-256 before extracting, installs atomically into the target directory, and never invokes `sudo`. Unsupported platforms, missing checksums, download failures, and checksum mismatches exit non-zero with an error message.
+Options: `--version`, `--dir`, `--base-url`, `--no-modify-path`, `-h/--help`. Environment equivalents: `DODEPLOY_VERSION`, `DODEPLOY_BASE_URL`. Default install dir is `~/.local/bin`; script verifies SHA-256, installs atomically, never invokes `sudo`, and prints PATH guidance.

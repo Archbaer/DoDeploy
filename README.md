@@ -74,56 +74,50 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 | Area | State | Notes |
 | --- | --- | --- |
 | Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 shared golden cases pass against TS and Rust; 111 Rust tests. |
-| TypeScript CLI (`@archbaer/dodeploy` 0.3.2) | Parity oracle / tests | Retained as the reference implementation and parity oracle; npm package remains 0.3.2. TS and Rust are fixed together where golden parity requires. |
-| Rust distribution | Wired; release pending | `release-rust.yml`, `install.sh`, and Homebrew formula template exist; Rust is the primary release target. Older TS npm release workflow remains until Rust assets are published. macOS signing/notarization is not wired; Homebrew tap updates require `HOMEBREW_TAP_TOKEN` (otherwise the formula stays a release asset). |
+| TypeScript CLI (`src/`) | Parity oracle / tests | Retained as the reference implementation and parity oracle during development; old npm 0.3.2 is superseded by the 1.0.0 Rust-wrapper package. TS and Rust are fixed together where golden parity requires. |
+| Rust distribution (1.0.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. macOS Developer ID signing/notarization remains pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
 
-**Stack:** Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Rust 2024: `clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`; synchronous stdio MCP server with no async runtime. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
+**Stack:** Release binary: Rust 2024 (`clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`, `tempfile`), synchronous stdio MCP server with no async runtime. Development oracle: Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
 ## Quick start
 
-### Rust CLI (primary implementation)
-
-Requires a stable Rust toolchain.
+### Install the Rust CLI
 
 ```bash
-(cd rust && cargo build --release --locked)
-rust/target/release/dodeploy capabilities --json
-rust/target/release/dodeploy analyze docker-compose.yaml --provider aws --json
-rust/target/release/dodeploy generate docker-compose.yaml --provider aws --budget balanced --no-interview
-```
+# Homebrew (macOS/Linux)
+brew tap archbaer/tap
+brew install dodeploy
 
-### TypeScript oracle CLI (v0.3.2)
-
-Requires Node.js 22.12 or later. The TS CLI remains the parity oracle while Rust distribution cutover is pending.
-
-```bash
-npx @archbaer/dodeploy doctor docker-compose.yaml
-npx @archbaer/dodeploy analyze docker-compose.yaml --provider aws
-npx @archbaer/dodeploy generate docker-compose.yaml --provider aws --no-interview
-cd dodeploy-infra && terraform init && terraform plan
-```
-
-`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview: `npx @archbaer/dodeploy generate`. The published TypeScript CLI does not expose `capabilities`, `--spec`, `--preview`, `--protocol`, or `mcp`.
-
-### Rust release installer and Homebrew (pending release/cutover)
-
-The release workflow and installer assume a GitHub Release tagged `v<version>` containing `dodeploy-v<version>-<target>.tar.gz`, `SHA256SUMS`, and `dodeploy.rb`. No Rust release is claimed as complete yet; do not rely on these until Rust assets are published and cut over.
-
-```bash
 # POSIX installer: macOS arm64/x86_64 and Linux musl x86_64/aarch64.
 # Verifies SHA-256, installs to ~/.local/bin by default, never invokes sudo.
 curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh | sh
 
-# Homebrew: only after the formula is published to Archbaer/homebrew-tap
-# (the workflow updates the tap when HOMEBREW_TAP_TOKEN is configured; otherwise
-# copy dodeploy.rb from the GitHub Release).
-brew tap archbaer/tap
-brew install dodeploy
+# npm wrapper (bundles platform binary; no Node runtime needed after install)
+npx @archbaer/dodeploy@latest doctor docker-compose.yaml
+
+# From source
+(cd rust && cargo build --release --locked)
+rust/target/release/dodeploy capabilities --json
 ```
 
-macOS Developer ID signing/notarization and Linux binary signing are not implemented. Integrity currently relies on checksums, GitHub artifact attestations, and release provenance. See [Install](docs/install.md).
+Run:
+
+```bash
+dodeploy doctor docker-compose.yaml
+dodeploy analyze docker-compose.yaml --provider aws
+dodeploy generate docker-compose.yaml --provider aws --no-interview
+cd dodeploy-infra && terraform init && terraform plan
+```
+
+`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview.
+
+### TypeScript oracle (development only)
+
+The TS oracle remains in `src/` and is exercised by tests/golden parity; it is not the release distribution. Run it from source with `npm install` then `npm run dev -- ...` or `npx tsx src/bin.ts --help`.
+
+macOS Developer ID signing/notarization and Linux binary signing are not implemented. Integrity relies on checksums, GitHub artifact attestations, and release provenance. See [Install](docs/install.md).
 
 ## What it generates
 

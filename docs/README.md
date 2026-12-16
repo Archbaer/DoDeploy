@@ -2,7 +2,7 @@
 
 DoDeploy turns Compose files, an interactive interview, or a ProjectIR JSON spec into editable Terraform for AWS, GCP, and Azure. It runs locally and never provisions resources.
 
-Current state: the Rust CLI in `rust/` is the primary implementation; it passes all 78 shared golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. TypeScript (`src/`, `@archbaer/dodeploy` 0.3.2) remains the parity oracle and npm-published path; Rust release cutover is pending.
+Current state: the Rust CLI in `rust/` is the primary implementation and 1.0.0 distribution; it passes all 78 shared golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. TypeScript (`src/`) remains the parity oracle and test suite; the npm package now wraps the platform Rust binary.
 
 ## Start here
 

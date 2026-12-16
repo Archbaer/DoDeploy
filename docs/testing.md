@@ -96,4 +96,4 @@ Rust CI also checks formatting and warnings, builds the release binary, and runs
 - Golden parity intentionally omits `doctor`, human help/banner/version, and TTY prompts; TS has PTY/CLI tests for interactive behavior. Changing presentation text does not require golden updates, but changing JSON or generated HCL does.
 - Generated HCL validation proves formatting/init/validate/mock plan; it does not prove cloud provisioning or runtime behavior.
 - Do not weaken strict Terraform checks, coverage thresholds, exact-version guards, or parser-normalization exceptions to make a change pass; fix the underlying output instead.
-- Rust is the primary implementation with TS as parity oracle; Rust release cutover is pending. See [ci.md](ci.md) for exact CI workflow wiring.
+- Rust is the primary implementation with TS as parity oracle; Rust is the 1.0.0 release distribution. See [ci.md](ci.md) for exact CI workflow wiring.

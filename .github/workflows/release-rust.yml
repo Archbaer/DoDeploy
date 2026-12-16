@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (for example v0.3.2). Must match rust/Cargo.toml."
+        description: "Release tag to build (for example v1.0.0). Must match rust/Cargo.toml."
         required: false
         type: string
 
@@ -25,6 +25,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
 
       - name: Resolve and validate version and tag
         id: meta
@@ -74,6 +78,12 @@ jobs:
           fi
           if [ -n "$remote_tag_sha" ] && [ "$remote_tag_sha" != "$sha" ]; then
             echo "::error::tag '$tag' already points to $remote_tag_sha, not checked-out commit $sha; dispatch with tag '$tag' or bump rust/Cargo.toml"
+            exit 1
+          fi
+
+          package_version=$(node -p "require('./package.json').version")
+          if [ "$package_version" != "$version" ]; then
+            echo "::error::package.json version '$package_version' does not match rust/Cargo.toml version '$version'"
             exit 1
           fi
 
@@ -184,6 +194,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      packages: write
     steps:
       # Use the workflow ref for packaging scripts so existing tags can be backfilled.
       - uses: actions/checkout@v7
@@ -191,6 +203,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+          registry-url: https://registry.npmjs.org
 
       - uses: actions/download-artifact@v4
         with:
@@ -235,6 +248,48 @@ jobs:
             gh release create "$TAG" --target "$SHA" --generate-notes || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" dist/dodeploy-v*.tar.gz dist/SHA256SUMS dist/dodeploy.rb --clobber
+
+      - name: Stage bundled binaries for npm wrapper
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p vendor
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            mkdir -p "vendor/${target}"
+            tar -xzf "dist/dodeploy-v${VERSION}-${target}.tar.gz" -C "vendor/${target}" dodeploy
+            chmod 0755 "vendor/${target}/dodeploy"
+          done
+
+      - name: Publish npm wrapper
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if npm view "@archbaer/dodeploy@${VERSION}" version >/dev/null 2>&1; then
+            echo "Version already exists on npm; skipping publish."
+          else
+            npm publish --provenance --access public
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          registry-url: https://npm.pkg.github.com
+          scope: '@archbaer'
+
+      - name: Publish npm wrapper to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if npm view "@archbaer/dodeploy@${VERSION}" --registry=https://npm.pkg.github.com version >/dev/null 2>&1; then
+            echo "Version already exists on GitHub Packages; skipping publish."
+          else
+            npm publish --registry=https://npm.pkg.github.com
+          fi
 
       - name: Update Homebrew tap (optional)
         env:
