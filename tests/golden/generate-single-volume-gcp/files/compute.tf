@@ -8,6 +8,14 @@ resource "google_cloud_run_v2_job" "app" {
       containers {
         image = "nginx:1.27"
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 

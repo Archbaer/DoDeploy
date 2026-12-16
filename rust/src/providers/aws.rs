@@ -320,7 +320,13 @@ fn fargate_size(unit: &crate::ir::ComputeUnit) -> FargateSize {
         .find(|(cpu, _, max)| *cpu >= want_cpu && want_mem <= *max)
         .copied()
         .unwrap_or(FARGATE_SIZES[6]);
-    let step = if cpu >= 8192 { 4096 } else { 1024 };
+    let step = if cpu <= 256 {
+        512
+    } else if cpu >= 8192 {
+        4096
+    } else {
+        1024
+    };
     let rounded = ((want_mem + step / 2) / step) * step;
     let memory = max_mem.min(min_mem.max(rounded));
     let mut adjustments = Vec::new();
@@ -438,6 +444,47 @@ fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+fn escape_template_markers(value: &str) -> String {
+    value.replace("${", "$${").replace("%{", "%%{")
+}
+
+fn template_json_string(value: &str) -> String {
+    json_string(&escape_template_markers(value))
+}
+
+fn is_safe_secret_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(ch) if ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+}
+
+fn secret_key_token(key: &str) -> String {
+    if is_safe_secret_key(key) {
+        key.to_string()
+    } else {
+        template_json_string(key)
+    }
+}
+
+fn duplicate_label_message(ir: &ProjectIR) -> Option<String> {
+    let names: Vec<String> = ir.compute.iter().map(|unit| unit.name.clone()).collect();
+    if let Some(error) = duplicate_label_error(&names, "service") {
+        return Some(error);
+    }
+    let datastore_names: Vec<String> = ir.datastores.iter().map(|d| d.name.clone()).collect();
+    if let Some(error) = duplicate_label_error(&datastore_names, "datastore") {
+        return Some(error);
+    }
+    let storage_names: Vec<String> = ir.storage.iter().map(|s| s.name.clone()).collect();
+    if let Some(error) = duplicate_label_error(&storage_names, "storage") {
+        return Some(error);
+    }
+    let mut combined = names;
+    combined.extend(datastore_names);
+    combined.extend(storage_names);
+    duplicate_label_error(&combined, "service, datastore or storage")
+}
+
 fn providers_tf() -> String {
     let mut out = format!("{HEADER}\n");
     out.push_str(
@@ -458,7 +505,7 @@ provider "aws" {
     out
 }
 
-fn variables_tf(ir: &ProjectIR) -> String {
+fn variables_tf(ir: &ProjectIR, include_builders: bool) -> String {
     let mut out = format!("{HEADER}\n");
     out.push_str("variable \"project_name\" {\n  type    = string\n  default = ");
     out.push_str(&quote(&ir.meta.name));
@@ -479,6 +526,9 @@ variable "db_password" {
 
 "#,
     );
+    if !include_builders {
+        return out;
+    }
     let builders = ir
         .compute
         .iter()
@@ -975,6 +1025,7 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let mut published_host_ports: Vec<u16> = Vec::new();
     let runs = units
         .iter()
         .map(|&unit_idx| {
@@ -982,12 +1033,14 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
             let ports = unit
                 .ports
                 .iter()
-                .map(|port| {
-                    format!(
-                        "-p {}:{}",
-                        port.host.unwrap_or(port.container),
-                        port.container
-                    )
+                .filter(|port| port.public)
+                .filter_map(|port| {
+                    let host = port.host.unwrap_or(port.container);
+                    if published_host_ports.contains(&host) {
+                        return None;
+                    }
+                    published_host_ports.push(host);
+                    Some(format!("-p {host}:{}", port.container))
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -996,7 +1049,8 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
                 if unit.secrets.contains(key) {
                     continue;
                 }
-                env_parts.push(format!("-e {}", shell_quote(&format!("{key}={value}"))));
+                let entry = escape_template_markers(&format!("{key}={value}"));
+                env_parts.push(format!("-e {}", shell_quote(&entry)));
             }
             let env = env_parts.join(" ");
             let secret_todo = unit
@@ -1004,21 +1058,25 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
                 .iter()
                 .map(|key| {
                     format!(
-                        "# TODO(dodeploy): {} secret {}: value intentionally omitted; provision it on the host and pass it with -e {key} (no value) or docker --env-file",
-                        json_string(&unit.name),
-                        json_string(key)
+                        "# TODO(dodeploy): {} secret {}: value intentionally omitted; provision it on the host and pass it with -e {} (no value) or docker --env-file",
+                        template_json_string(&unit.name),
+                        template_json_string(key),
+                        secret_key_token(key)
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let image = unit
-                .image
-                .clone()
-                .unwrap_or_else(|| format!("${{var.{}_image}}", tf_name(&unit.name)));
+            let image = match &unit.image {
+                Some(image) => shell_quote(&escape_template_markers(image)),
+                None => shell_quote(&format!("${{var.{}_image}}", tf_name(&unit.name))),
+            };
             let name = docker_name(&unit.name);
             let entrypoint = if let Some(entrypoint) = &unit.entrypoint {
                 let first = entrypoint.first().map(String::as_str).unwrap_or("");
-                format!(" --entrypoint {}", shell_quote(first))
+                format!(
+                    " --entrypoint {}",
+                    shell_quote(&escape_template_markers(first))
+                )
             } else {
                 String::new()
             };
@@ -1033,7 +1091,7 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
             }
             let args = arg_parts
                 .iter()
-                .map(|value| shell_quote(value))
+                .map(|value| shell_quote(&escape_template_markers(value)))
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut line = String::new();
@@ -1051,7 +1109,7 @@ fn ec2_box_section(ir: &ProjectIR) -> String {
                 line.push_str(&env);
             }
             line.push(' ');
-            line.push_str(&shell_quote(&image));
+            line.push_str(&image);
             if !args.is_empty() {
                 line.push(' ');
                 line.push_str(&args);
@@ -1115,7 +1173,13 @@ fn apprunner_section(ir: &ProjectIR) -> String {
         .map(|&unit_idx| {
             let unit = &ir.compute[unit_idx];
             let label = tf_name(&unit.name);
-            let port = unit.ports.first().map(|port| port.container).unwrap_or(8080);
+            let port = unit
+                .ports
+                .iter()
+                .find(|port| port.public && port.protocol == Protocol::Tcp)
+                .or_else(|| unit.ports.first())
+                .map(|port| port.container)
+                .unwrap_or(8080);
             let repo_type = if unit
                 .image
                 .as_deref()
@@ -1129,7 +1193,7 @@ fn apprunner_section(ir: &ProjectIR) -> String {
                 .env
                 .iter()
                 .filter(|(key, _)| !unit.secrets.contains(key))
-                .map(|(key, value)| format!("{key} = {}", quote(value)))
+                .map(|(key, value)| format!("{} = {}", quote(key), quote(value)))
                 .collect::<Vec<_>>()
                 .join(", ");
             let secret_todo = unit
@@ -1376,8 +1440,7 @@ fn render_sections(sections: Vec<(String, Result<String, String>)>) -> SectionRe
 
 pub fn render(ir: &ProjectIR) -> RenderResult {
     let mut diagnostics = Vec::new();
-    let names: Vec<String> = ir.compute.iter().map(|unit| unit.name.clone()).collect();
-    let dup_error = duplicate_label_error(&names, "service");
+    let dup_error = duplicate_label_message(ir);
     if let Some(message) = &dup_error {
         diagnostics.push(Diagnostic {
             stage: DiagnosticStage::Render,
@@ -1425,6 +1488,9 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
                 port.container
             ));
         }
+    }
+    if dup_error.is_some() {
+        route_todos.clear();
     }
     for &unit_idx in &fargate_units {
         let unit = &ir.compute[unit_idx];
@@ -1501,13 +1567,20 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         }
     }
 
-    let network = render_sections(vec![
-        ("vpc".to_string(), Ok(vpc_section())),
-        ("routing".to_string(), Ok(routing_section())),
-        ("alb".to_string(), Ok(alb_section(ir))),
-        ("security-groups".to_string(), Ok(sg_section(ir))),
-        ("service-discovery".to_string(), Ok(discovery_section(ir))),
-    ]);
+    let network = if dup_error.is_some() {
+        render_sections(vec![
+            ("vpc".to_string(), Ok(vpc_section())),
+            ("routing".to_string(), Ok(routing_section())),
+        ])
+    } else {
+        render_sections(vec![
+            ("vpc".to_string(), Ok(vpc_section())),
+            ("routing".to_string(), Ok(routing_section())),
+            ("alb".to_string(), Ok(alb_section(ir))),
+            ("security-groups".to_string(), Ok(sg_section(ir))),
+            ("service-discovery".to_string(), Ok(discovery_section(ir))),
+        ])
+    };
     let compute = if dup_error.is_some() {
         SectionResult {
             content: String::new(),
@@ -1521,23 +1594,30 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             ("stateful".to_string(), stateful_section(ir)),
         ])
     };
-    let mut data_sections = vec![(
-        "datastore-network".to_string(),
-        Ok(datastore_network_section(ir)),
-    )];
-    for datastore in &ir.datastores {
-        data_sections.push((
-            format!("datastore-{}", datastore.name),
-            Ok(datastore_block(datastore)),
-        ));
-    }
-    for storage in &ir.storage {
-        data_sections.push((
-            format!("storage-{}", storage.name),
-            Ok(storage_block(storage, ir)),
-        ));
-    }
-    let data = render_sections(data_sections);
+    let data = if dup_error.is_some() {
+        SectionResult {
+            content: String::new(),
+            diagnostics: Vec::new(),
+        }
+    } else {
+        let mut data_sections = vec![(
+            "datastore-network".to_string(),
+            Ok(datastore_network_section(ir)),
+        )];
+        for datastore in &ir.datastores {
+            data_sections.push((
+                format!("datastore-{}", datastore.name),
+                Ok(datastore_block(datastore)),
+            ));
+        }
+        for storage in &ir.storage {
+            data_sections.push((
+                format!("storage-{}", storage.name),
+                Ok(storage_block(storage, ir)),
+            ));
+        }
+        render_sections(data_sections)
+    };
 
     diagnostics.extend(network.diagnostics);
     diagnostics.extend(compute.diagnostics);
@@ -1545,10 +1625,16 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
 
     let mut files: IndexMap<String, String> = IndexMap::new();
     files.insert("providers.tf".to_string(), providers_tf());
-    files.insert("variables.tf".to_string(), variables_tf(ir));
+    files.insert(
+        "variables.tf".to_string(),
+        variables_tf(ir, dup_error.is_none()),
+    );
     files.insert(
         "network.tf".to_string(),
-        format!("{HEADER}{}\n{}", route_todos.join("\n"), network.content),
+        match &dup_error {
+            Some(error) => format!("{HEADER}# TODO(dodeploy): {error}\n{}", network.content),
+            None => format!("{HEADER}{}\n{}", route_todos.join("\n"), network.content),
+        },
     );
     files.insert(
         "compute.tf".to_string(),
@@ -1557,18 +1643,38 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             None => format!("{HEADER}{}", compute.content),
         },
     );
-    files.insert("data.tf".to_string(), format!("{HEADER}{}", data.content));
-    files.insert("outputs.tf".to_string(), outputs_tf(ir));
+    files.insert(
+        "data.tf".to_string(),
+        match &dup_error {
+            Some(error) => format!("{HEADER}# TODO(dodeploy): {error}\n"),
+            None => format!("{HEADER}{}", data.content),
+        },
+    );
+    files.insert(
+        "outputs.tf".to_string(),
+        match &dup_error {
+            Some(error) => format!("{HEADER}# TODO(dodeploy): {error}\n"),
+            None => outputs_tf(ir),
+        },
+    );
     if !ec2_unit_indices(ir).is_empty() {
         files.insert(
             "ec2.tf".to_string(),
-            format!("{HEADER}{}", ec2_box_section(ir)),
+            match &dup_error {
+                Some(error) => format!("{HEADER}# TODO(dodeploy): {error}\n"),
+                None => format!("{HEADER}{}", ec2_box_section(ir)),
+            },
         );
     }
     if !apprunner_unit_indices(ir).is_empty() {
         files.insert(
             "apprunner.tf".to_string(),
-            format!("{HEADER}{}", apprunner_section(ir)),
+            match &dup_error {
+                Some(error) => format!(
+                    "{HEADER}# TODO(dodeploy): {error}\ndata \"aws_partition\" \"current\" {{}}\n"
+                ),
+                None => format!("{HEADER}{}", apprunner_section(ir)),
+            },
         );
     }
 
@@ -1866,5 +1972,295 @@ mod tests {
                 "ec2 box is a single point of failure (no HA) — cheapest option",
             ]
         );
+    }
+
+    fn has_unescaped_marker(text: &str, marker: &str, escape_char: char) -> bool {
+        text.match_indices(marker).any(|(index, _)| {
+            !text[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch == escape_char)
+        })
+    }
+
+    #[test]
+    fn ec2_user_data_escapes_hcl_template_markers() {
+        let mut boxed = unit("box", ComputeKind::Web);
+        boxed.target = Some(ComputeTarget::Ec2);
+        boxed.image = Some("img:${TAG}".to_string());
+        boxed.entrypoint = Some(vec!["/bin/${SHELL}".to_string(), "${ARG}".to_string()]);
+        boxed.command = Some(vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo ${HOME} %{ if x }y%{ endif }".to_string(),
+        ]);
+        boxed
+            .env
+            .insert("TEMPLATE".to_string(), "${var.db_password}".to_string());
+        boxed.env.insert(
+            "DIRECTIVE".to_string(),
+            "%{ if true }changed%{ endif }".to_string(),
+        );
+        let result = render(&project("tpl", vec![boxed]));
+        let ec2 = &result.files["ec2.tf"];
+        assert!(ec2.contains("-e 'TEMPLATE=$${var.db_password}'"));
+        assert!(ec2.contains("-e 'DIRECTIVE=%%{ if true }changed%%{ endif }'"));
+        assert!(ec2.contains("'img:$${TAG}'"));
+        assert!(ec2.contains("--entrypoint '/bin/$${SHELL}'"));
+        assert!(ec2.contains("'$${ARG}'"));
+        assert!(ec2.contains("'echo $${HOME} %%{ if x }y%%{ endif }'"));
+        assert!(!has_unescaped_marker(ec2, "${", '$'));
+        assert!(!has_unescaped_marker(ec2, "%{", '%'));
+
+        let mut builder = unit("builder", ComputeKind::Web);
+        builder.target = Some(ComputeTarget::Ec2);
+        builder.image = None;
+        let result = render(&project("tpl", vec![builder]));
+        assert!(result.files["ec2.tf"].contains("'${var.builder_image}'"));
+        assert!(!result.files["ec2.tf"].contains("$${var.builder_image}"));
+    }
+
+    #[test]
+    fn ec2_secret_todo_escapes_keys_without_line_break_injection() {
+        let mut boxed = unit("box", ComputeKind::Web);
+        boxed.target = Some(ComputeTarget::Ec2);
+        boxed.secrets = vec![
+            "API_TOKEN".to_string(),
+            "BAD\nrm -rf / #".to_string(),
+            "EVIL${var.x}%{y}\"q".to_string(),
+        ];
+        let result = render(&project("sec", vec![boxed]));
+        let ec2 = &result.files["ec2.tf"];
+        assert!(ec2.contains(
+            "# TODO(dodeploy): \"box\" secret \"API_TOKEN\": value intentionally omitted; provision it on the host and pass it with -e API_TOKEN (no value) or docker --env-file"
+        ));
+        assert!(ec2.contains("secret \"BAD\\nrm -rf / #\":"));
+        assert!(ec2.contains("-e \"BAD\\nrm -rf / #\""));
+        assert!(ec2.contains("secret \"EVIL$${var.x}%%{y}\\\"q\":"));
+        assert!(ec2.lines().all(|line| !line.starts_with("rm -rf")));
+        for line in ec2
+            .lines()
+            .filter(|line| line.starts_with("# TODO(dodeploy):"))
+        {
+            assert!(!has_unescaped_marker(line, "${", '$'));
+            assert!(!has_unescaped_marker(line, "%{", '%'));
+        }
+    }
+
+    #[test]
+    fn ec2_publishes_only_public_ports_without_host_collisions() {
+        let mut api = unit("api", ComputeKind::Web);
+        api.target = Some(ComputeTarget::Ec2);
+        api.ports = vec![
+            port(80, Some(8080), true),
+            port(5432, Some(5432), false),
+            port(3000, Some(3000), true),
+        ];
+        let mut worker = unit("worker", ComputeKind::Worker);
+        worker.target = Some(ComputeTarget::Ec2);
+        worker.ports = vec![port(81, Some(8080), true), port(9000, None, true)];
+        let result = render(&project("ports", vec![api, worker]));
+        let ec2 = &result.files["ec2.tf"];
+        assert!(!ec2.contains("5432"));
+        let api_line = ec2
+            .lines()
+            .find(|line| line.contains("--name api"))
+            .unwrap();
+        assert!(api_line.contains("-p 8080:80"));
+        assert!(api_line.contains("-p 3000:3000"));
+        let worker_line = ec2
+            .lines()
+            .find(|line| line.contains("--name worker"))
+            .unwrap();
+        assert!(!worker_line.contains("-p 8080:81"));
+        assert!(worker_line.contains("-p 9000:9000"));
+    }
+
+    #[test]
+    fn apprunner_quotes_env_keys_and_selects_public_tcp_port() {
+        let mut runner = unit("web", ComputeKind::Web);
+        runner.target = Some(ComputeTarget::Apprunner);
+        runner.image = Some("public.ecr.aws/x/web:v1".to_string());
+        runner.ports = vec![
+            Port {
+                container: 9000,
+                host: None,
+                protocol: Protocol::Udp,
+                public: true,
+            },
+            port(8080, Some(8080), true),
+            port(7000, Some(7000), false),
+        ];
+        let hostile_key = "BAD KEY; ${x}\"q\nNEXT".to_string();
+        runner.env.insert("FOO".to_string(), "bar".to_string());
+        runner.env.insert(hostile_key.clone(), "v".to_string());
+        let result = render(&project("app", vec![runner]));
+        let app = &result.files["apprunner.tf"];
+        assert!(
+            app.lines()
+                .any(|line| line.trim_start().starts_with("port") && line.contains("= \"8080\""))
+        );
+        assert!(app.contains("\"FOO\" = \"bar\""));
+        assert!(app.contains(&format!("{} = {}", quote(&hostile_key), quote("v"))));
+
+        let mut udp = unit("udp", ComputeKind::Web);
+        udp.target = Some(ComputeTarget::Apprunner);
+        udp.image = Some("x/y".to_string());
+        udp.ports = vec![Port {
+            container: 5353,
+            host: Some(5353),
+            protocol: Protocol::Udp,
+            public: true,
+        }];
+        let result = render(&project("app", vec![udp]));
+        assert!(
+            result.files["apprunner.tf"].lines().any(|line| {
+                line.trim_start().starts_with("port") && line.contains("= \"5353\"")
+            })
+        );
+
+        let mut empty = unit("empty", ComputeKind::Web);
+        empty.target = Some(ComputeTarget::Apprunner);
+        empty.image = Some("x/y".to_string());
+        let result = render(&project("app", vec![empty]));
+        assert!(
+            result.files["apprunner.tf"].lines().any(|line| {
+                line.trim_start().starts_with("port") && line.contains("= \"8080\"")
+            })
+        );
+    }
+
+    #[test]
+    fn fargate_quarter_vcpu_keeps_512_mib_without_adjustment() {
+        let mut api = unit("api", ComputeKind::Web);
+        api.cpu = Some(0.25);
+        api.memory_mb = Some(512);
+        let size = fargate_size(&api);
+        assert_eq!(size.cpu, 256);
+        assert_eq!(size.memory, 512);
+        assert!(size.adjustments.is_empty());
+        let result = render(&project("size", vec![api]));
+        let compute = &result.files["compute.tf"];
+        let cpu_line = compute
+            .lines()
+            .find(|line| line.trim_start().starts_with("cpu "))
+            .unwrap();
+        assert!(cpu_line.contains("= \"256\""));
+        let memory_line = compute
+            .lines()
+            .find(|line| line.trim_start().starts_with("memory "))
+            .unwrap();
+        assert!(memory_line.contains("= \"512\""));
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Fargate combination"))
+        );
+
+        let mut half = unit("half", ComputeKind::Web);
+        half.cpu = Some(0.5);
+        half.memory_mb = Some(512);
+        let size = fargate_size(&half);
+        assert_eq!((size.cpu, size.memory), (512, 1024));
+        assert_eq!(size.adjustments, vec!["memory 512MiB → 1024MiB"]);
+    }
+
+    #[test]
+    fn duplicate_labels_cover_datastores_storage_and_suppress_derived_files() {
+        let mut datastore_ir = project("dup-ds", vec![unit("api", ComputeKind::Web)]);
+        datastore_ir.datastores = vec![
+            Datastore {
+                name: "db_1".to_string(),
+                engine: DatastoreEngine::Postgres,
+                version: None,
+                detected: true,
+            },
+            Datastore {
+                name: "db-1".to_string(),
+                engine: DatastoreEngine::Postgres,
+                version: None,
+                detected: true,
+            },
+        ];
+        let result = render(&datastore_ir);
+        let errors: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("datastore names"));
+        assert!(errors[0].message.contains("db-1"));
+        for file in ["compute.tf", "network.tf", "data.tf", "outputs.tf"] {
+            let content = &result.files[file];
+            assert!(content.contains("# TODO(dodeploy):"));
+            assert!(!content.contains("resource \"aws_db_instance\""));
+            assert!(!content.contains("aws_ecs_cluster"));
+            assert!(!content.contains("aws_lb"));
+        }
+        assert!(!result.files["outputs.tf"].contains("output \""));
+
+        let mut storage_ir = project("dup-storage", vec![unit("api", ComputeKind::Web)]);
+        storage_ir.storage = vec![
+            StorageNode {
+                name: "assets_1".to_string(),
+                kind: StorageKind::StaticAssets,
+                source: Source::Compose,
+                shared_by: Vec::new(),
+                size_gb: None,
+            },
+            StorageNode {
+                name: "assets-1".to_string(),
+                kind: StorageKind::StaticAssets,
+                source: Source::Compose,
+                shared_by: Vec::new(),
+                size_gb: None,
+            },
+        ];
+        let result = render(&storage_ir);
+        assert!(result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == DiagnosticSeverity::Error
+                && diagnostic.message.contains("storage names")
+                && diagnostic.message.contains("assets-1")
+        }));
+        assert!(!result.files["data.tf"].contains("aws_s3_bucket"));
+
+        let mut cross_ir = project("cross", vec![unit("api_web", ComputeKind::Web)]);
+        cross_ir.datastores = vec![Datastore {
+            name: "api-web".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: None,
+            detected: true,
+        }];
+        let result = render(&cross_ir);
+        assert!(result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == DiagnosticSeverity::Error
+                && diagnostic.message.contains("sanitize to Terraform label")
+                && diagnostic.message.contains("api-web")
+        }));
+
+        let mut fargate = unit("web_app", ComputeKind::Web);
+        fargate.ports = vec![port(80, Some(80), true)];
+        let mut runner = unit("web-app", ComputeKind::Web);
+        runner.target = Some(ComputeTarget::Apprunner);
+        runner.image = Some("public.ecr.aws/x/web:v1".to_string());
+        let mut boxed = unit("box", ComputeKind::Web);
+        boxed.target = Some(ComputeTarget::Ec2);
+        let result = render(&project("dup-targets", vec![fargate, runner, boxed]));
+        assert!(result.files["compute.tf"].contains("# TODO(dodeploy): service names"));
+        assert!(result.files["apprunner.tf"].contains("# TODO(dodeploy):"));
+        assert!(result.files["apprunner.tf"].contains("data \"aws_partition\" \"current\" {}"));
+        assert!(!result.files["apprunner.tf"].contains("aws_apprunner_service"));
+        assert!(!result.files["ec2.tf"].contains("aws_instance"));
+        assert!(!result.files["outputs.tf"].contains("output \""));
+        assert!(!result.files["network.tf"].contains("aws_lb"));
+        let all = result
+            .files
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(all.matches("data \"aws_partition\" \"current\"").count(), 1);
     }
 }

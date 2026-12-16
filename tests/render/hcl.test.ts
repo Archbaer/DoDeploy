@@ -10,6 +10,20 @@ describe("tfName", () => {
   ])("sanitizes %s → %s", (raw, expected) => {
     expect(tfName(raw)).toBe(expected);
   });
+
+  it.each([
+    ["!!!", "app"],
+    ["---", "app"],
+    ["服务", "app"],
+    ["123", "x-123"],
+    ["9api", "x-9api"],
+    ["---api---", "api"],
+    ["café", "caf"],
+  ])("produces valid Terraform identifiers for edge name %s → %s", (raw, expected) => {
+    expect(tfName(raw)).toBe(expected);
+    const label = tfName(raw);
+    expect(label).toMatch(/^[a-z_][a-z0-9_-]*$/);
+  });
 });
 
 describe("quote", () => {

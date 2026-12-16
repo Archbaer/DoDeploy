@@ -2,8 +2,8 @@
 
 Two CLIs share the name `dodeploy` and contract version `0.3.2`:
 
-- **TypeScript (shipped, npm):** `analyze`, `generate`, `doctor`.
-- **Rust (`rust/`, parity phase):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`.
+- **Rust (`rust/`, primary):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`.
+- **TypeScript (`src/`, parity oracle; currently published npm CLI):** `analyze`, `generate`, `doctor`.
 
 Rust non-interview behavior matches the TypeScript golden corpus (78 cases). Where the two differ, this page marks it. See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
 

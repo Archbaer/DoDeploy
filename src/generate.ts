@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { normalizeCompose, parseCompose } from "./compose/index.js";
 import type { InterviewDriver } from "./interview/driver.js";
 import { runInterview } from "./interview/interview.js";
+import { defaultRegion } from "./interview/options.js";
 import type { Budget, Diagnostic, ProjectIR, Recommendation } from "./ir/index.js";
 import { projectIRSchema } from "./ir/index.js";
 import { providers } from "./providers/index.js";
@@ -80,6 +81,10 @@ export async function generateProject(options: GenerateOptions): Promise<Generat
 
   if (options.budget !== undefined) {
     ir = { ...ir, meta: { ...ir.meta, budget: options.budget } };
+  }
+
+  if (!options.interview && ir.meta.region === "us-east-1" && ir.meta.provider !== "aws") {
+    ir = { ...ir, meta: { ...ir.meta, region: defaultRegion(ir.meta.provider) } };
   }
 
   if (options.interview) {

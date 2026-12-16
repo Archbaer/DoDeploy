@@ -8,7 +8,7 @@ DoDeploy has four main verification layers: TypeScript unit/integration tests, R
 | --- | --- | --- |
 | TypeScript Vitest | `npm test` / `npm run test:coverage` | All `tests/**/*.test.ts` except `tests/terraform/**`: Compose parsing/validation/normalization/ports/edge cases, IR schema, provider rules, renderers, HCL escaping/alignment, deferred comments, interview parity/drivers, CLI text/JSON/PTY/interview, doctor, write behavior, scenarios catalog, Terraform config unit checks. Coverage thresholds 80% for statements/branches/functions/lines on `src/**` excluding `src/bin.ts`, `src/cli.ts`, and `src/**/index.ts`. |
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.ts` via `vitest.terraform.config.ts`; Terraform 1.9.8 required (CI also verifies Python 3 availability). |
-| Rust tests | `cd rust && cargo test --locked` | 56 tests currently, embedded in modules (compose, IR, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
+| Rust tests | `cd rust && cargo test --locked` | 111 tests currently, embedded in modules (compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
 | Golden parity | `npm run test:golden` / `npm run test:golden:rust` | 78 cases shared between TS and Rust; exact stdout, stderr, exit status, and generated files. |
 | Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome, `tsc --noEmit`, Vitest coverage, build. CI adds CLI smoke and `audit-ci --high`. |
 | Benchmark (optional) | `npm run bench` / `node scripts/bench.mjs --runner rust` | Startup and small-fixture generation latency; not a CI gate. |
@@ -78,7 +78,7 @@ node scripts/golden-parity.mjs --runner ts --update
 
 ## Rust tests
 
-`cargo test --locked` currently lists 56 tests. They cover:
+`cargo test --locked` currently lists 111 tests. They cover:
 
 - Compose normalization fixtures and edge cases (ports, profiles/anchors, volumes, env shapes, invalid IR, healthcheck, version defaults).
 - Provider recommendations/render behavior for AWS/GCP/Azure, deferred TODO escaping, database version mapping.
@@ -96,4 +96,4 @@ Rust CI also checks formatting and warnings, builds the release binary, and runs
 - Golden parity intentionally omits `doctor`, human help/banner/version, and TTY prompts; TS has PTY/CLI tests for interactive behavior. Changing presentation text does not require golden updates, but changing JSON or generated HCL does.
 - Generated HCL validation proves formatting/init/validate/mock plan; it does not prove cloud provisioning or runtime behavior.
 - Do not weaken strict Terraform checks, coverage thresholds, exact-version guards, or parser-normalization exceptions to make a change pass; fix the underlying output instead.
-- Current release path is TS; Rust is parity phase and cutover is pending. See [ci.md](ci.md) for exact CI workflow wiring.
+- Rust is the primary implementation with TS as parity oracle; Rust release cutover is pending. See [ci.md](ci.md) for exact CI workflow wiring.

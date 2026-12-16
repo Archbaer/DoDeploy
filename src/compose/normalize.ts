@@ -108,7 +108,11 @@ export function normalizeCompose(compose: ComposeFile): NormalizeResult {
           };
 
     const buildContext =
-      typeof service.build === "string" ? service.build : (service.build?.context ?? undefined);
+      service.build === undefined
+        ? undefined
+        : typeof service.build === "string"
+          ? service.build
+          : (service.build.context ?? ".");
     const command = toArgv(service.command, true);
     const entrypoint = toArgv(service.entrypoint, false);
 

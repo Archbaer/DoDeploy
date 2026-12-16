@@ -116,6 +116,51 @@ describe("toPort", () => {
     expect(diagnostics[0]?.message).toContain("localhost");
   });
 
+  it("trims bindings and handles uppercase localhost and bracketed IPv4-mapped IPv6", () => {
+    expect(parse(" 127.0.0.1:8081:81 ")).toEqual({
+      container: 81,
+      host: 8081,
+      protocol: "tcp",
+      public: false,
+    });
+    expect(diagnostics[0]?.message).toContain('"127.0.0.1"');
+
+    expect(parse("LOCALHOST:8082:82")).toEqual({
+      container: 82,
+      host: 8082,
+      protocol: "tcp",
+      public: false,
+    });
+    expect(diagnostics[0]?.message).toContain('"localhost"');
+
+    expect(parse("[::ffff:127.0.0.1]:8083:83")).toEqual({
+      container: 83,
+      host: 8083,
+      protocol: "tcp",
+      public: false,
+    });
+    expect(diagnostics[0]?.message).toContain("[::ffff:127.0.0.1]");
+
+    expect(parse({ target: 84, published: 8084, host_ip: " 127.0.0.1 " })).toEqual({
+      container: 84,
+      host: 8084,
+      protocol: "tcp",
+      public: false,
+    });
+    expect(diagnostics[0]?.message).toContain('"127.0.0.1"');
+
+    expect(parse({ target: 85, published: 8085, host_ip: " 0.0.0.0 " })).toEqual({
+      container: 85,
+      host: 8085,
+      protocol: "tcp",
+      public: true,
+    });
+    expect(diagnostics).toHaveLength(0);
+
+    expect(parse("[0:0:0:0:0:0:0:0]:8086:86")).toMatchObject({ host: 8086, public: true });
+    expect(diagnostics).toHaveLength(0);
+  });
+
   it("keeps wildcard and unprefixed host bindings public without diagnostics", () => {
     expect(parse("0.0.0.0:8080:80")).toMatchObject({ host: 8080, public: true });
     expect(diagnostics).toHaveLength(0);

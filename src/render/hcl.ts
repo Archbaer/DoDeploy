@@ -1,9 +1,11 @@
 /** Sanitize an arbitrary service/volume name into a valid Terraform resource label. */
 export function tfName(raw: string): string {
-  return raw
+  const sanitized = raw
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  if (sanitized === "") return "app";
+  return /^[0-9]/.test(sanitized) ? `x-${sanitized}` : sanitized;
 }
 
 /**

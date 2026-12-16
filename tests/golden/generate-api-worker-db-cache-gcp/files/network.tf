@@ -6,21 +6,21 @@ resource "google_project_service" "apis" {
 }
 
 resource "google_compute_network" "main" {
-  name                    = var.project_name
+  name                    = "app-stack"
   auto_create_subnetworks = false
 
   depends_on = [google_project_service.apis["compute.googleapis.com"]]
 }
 
 resource "google_compute_subnetwork" "main" {
-  name          = "${var.project_name}-subnet"
+  name          = "app-stack-subnet"
   ip_cidr_range = var.vpc_cidr
   region        = var.region
   network       = google_compute_network.main.id
 }
 
 resource "google_compute_global_address" "private_services" {
-  name          = "${var.project_name}-private-services"
+  name          = "app-stack-private-services"
   purpose       = "VPC_PEERING"
   address_type  = "INTERNAL"
   prefix_length = 16

@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 
+use crate::hcl::tf_name;
 use crate::ir::{
     Budget, ComputeKind, ComputeTarget, ComputeUnit, Datastore, DatastoreEngine, Diagnostic,
     DiagnosticSeverity, DiagnosticStage, Meta, NetworkIR, Port, ProjectIR, Protocol, ProviderId,
@@ -72,15 +73,50 @@ struct CollectedGreenfield {
     storage: Vec<StorageNode>,
 }
 
+fn name_collides(candidate: &str, used: &[String]) -> bool {
+    let label = tf_name(candidate);
+    used.iter()
+        .any(|existing| existing == candidate || tf_name(existing) == label)
+}
+
+fn unique_name(base: &str, used: &[String]) -> String {
+    if !name_collides(base, used) {
+        return base.to_string();
+    }
+    let mut suffix = 2u32;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !name_collides(&candidate, used) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn collect_used_names(
+    compute: &[ComputeUnit],
+    datastores: &[Datastore],
+    storage: &[StorageNode],
+) -> Vec<String> {
+    compute
+        .iter()
+        .map(|unit| unit.name.clone())
+        .chain(datastores.iter().map(|item| item.name.clone()))
+        .chain(storage.iter().map(|node| node.name.clone()))
+        .collect()
+}
+
 fn collect_greenfield(
     driver: &mut dyn InterviewDriver,
     meta: &Meta,
+    existing_names: &[String],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<CollectedGreenfield, InterviewError> {
     let mut compute: Vec<ComputeUnit> = Vec::new();
     let mut datastores: Vec<Datastore> = Vec::new();
     let mut storage: Vec<StorageNode> = Vec::new();
     let mut known_names: Vec<String> = Vec::new();
+    let mut used_names: Vec<String> = existing_names.to_vec();
 
     loop {
         let add = driver.ask_confirm(&question_add_service(
@@ -97,10 +133,10 @@ fn collect_greenfield(
         let mut raw_name = String::new();
         loop {
             let trimmed = raw_name.trim();
-            if !trimmed.is_empty() && !known_names.iter().any(|known| known == trimmed) {
+            if !trimmed.is_empty() && !name_collides(trimmed, &used_names) {
                 break;
             }
-            let duplicate = !known_names.is_empty() && !trimmed.is_empty();
+            let duplicate = !used_names.is_empty() && !trimmed.is_empty();
             raw_name = driver.ask_text(&question_service_name(
                 meta,
                 compute.len(),
@@ -111,6 +147,7 @@ fn collect_greenfield(
         }
         let name = raw_name.trim().to_string();
         known_names.push(name.clone());
+        used_names.push(name.clone());
 
         let kind_raw = driver.ask_select(&question_service_kind(
             meta,
@@ -141,7 +178,12 @@ fn collect_greenfield(
             ))?
         };
         let (image, build_context) = if image_kind == "build" {
-            (None, Some(image_value.clone()))
+            let trimmed = image_value.trim();
+            if trimmed.is_empty() {
+                (None, None)
+            } else {
+                (None, Some(trimmed.to_string()))
+            }
         } else if !image_value.trim().is_empty() {
             (Some(image_value.trim().to_string()), None)
         } else {
@@ -259,18 +301,24 @@ fn collect_greenfield(
             &name,
         ))?;
         if wants_storage {
-            let raw_volume = driver.ask_text(&question_service_volume_name(
-                meta,
-                compute.len(),
-                datastores.len(),
-                storage.len(),
-                &name,
-            ))?;
-            let volume_name = if raw_volume.trim().is_empty() {
-                format!("{name}-data")
-            } else {
-                raw_volume.trim().to_string()
+            let volume_name = loop {
+                let raw_volume = driver.ask_text(&question_service_volume_name(
+                    meta,
+                    compute.len(),
+                    datastores.len(),
+                    storage.len(),
+                    &name,
+                ))?;
+                let candidate = if raw_volume.trim().is_empty() {
+                    format!("{name}-data")
+                } else {
+                    raw_volume.trim().to_string()
+                };
+                if !name_collides(&candidate, &used_names) {
+                    break candidate;
+                }
             };
+            used_names.push(volume_name.clone());
             storage.push(StorageNode {
                 name: volume_name,
                 kind: StorageKind::SharedVolume,
@@ -326,11 +374,12 @@ fn collect_greenfield(
                 storage.len(),
             ))?;
             let trimmed = candidate.trim();
-            if !trimmed.is_empty() && !known_names.iter().any(|known| known == trimmed) {
+            if !trimmed.is_empty() && !name_collides(trimmed, &used_names) {
                 break trimmed.to_string();
             }
         };
         known_names.push(name.clone());
+        used_names.push(name.clone());
 
         let raw_version = driver.ask_text(&question_datastore_version(
             meta,
@@ -426,10 +475,18 @@ fn validate_interview_ir(ir: &ProjectIR) -> Vec<String> {
         if unit.name.is_empty() {
             issues.push(format!("compute.{index}.name: must not be empty"));
         }
-        if unit.image.as_deref() == Some("") {
+        if unit
+            .image
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
             issues.push(format!("compute.{index}.image: must not be empty"));
         }
-        if unit.build_context.as_deref() == Some("") {
+        if unit
+            .build_context
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
             issues.push(format!("compute.{index}.buildContext: must not be empty"));
         }
     }
@@ -441,6 +498,45 @@ fn validate_interview_ir(ir: &ProjectIR) -> Vec<String> {
     for (index, node) in ir.storage.iter().enumerate() {
         if node.name.is_empty() {
             issues.push(format!("storage.{index}.name: must not be empty"));
+        }
+    }
+    let entries = ir
+        .compute
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| (format!("compute.{index}.name"), unit.name.as_str()))
+        .chain(
+            ir.datastores
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (format!("datastores.{index}.name"), item.name.as_str())),
+        )
+        .chain(
+            ir.storage
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (format!("storage.{index}.name"), node.name.as_str())),
+        );
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    for (path, name) in entries {
+        if name.is_empty() {
+            continue;
+        }
+        let label = tf_name(name);
+        if let Some((existing_label, existing_name, existing_path)) =
+            seen.iter().find(|(seen_label, _, _)| *seen_label == label)
+        {
+            if existing_name == name {
+                issues.push(format!(
+                    "{path}: duplicate name \"{name}\" already used by {existing_path}"
+                ));
+            } else {
+                issues.push(format!(
+                    "{path}: name \"{name}\" collides with {existing_path} \"{existing_name}\" — both sanitize to Terraform label \"{existing_label}\""
+                ));
+            }
+        } else {
+            seen.push((label, name.to_string(), path));
         }
     }
     issues
@@ -461,7 +557,10 @@ pub fn run_interview(
     let greenfield = compute.is_empty() && meta.source == Source::Interview;
 
     if let Some(provider) = provider {
-        meta.provider = provider;
+        if meta.provider != provider {
+            meta.provider = provider;
+            changed = true;
+        }
     } else if meta.source == Source::Interview {
         let selected = driver.ask_select(&question_provider(
             &meta,
@@ -469,17 +568,27 @@ pub fn run_interview(
             datastores.len(),
             storage.len(),
         ))?;
-        meta.provider =
+        let provider =
             ProviderId::parse(&selected).ok_or_else(|| invalid_choice("provider", &selected))?;
-        changed = true;
+        if meta.provider != provider {
+            meta.provider = provider;
+            changed = true;
+        }
     }
 
     if meta.region == "us-east-1" && meta.provider != ProviderId::Aws {
-        meta.region = default_region(meta.provider).to_string();
+        let region = default_region(meta.provider).to_string();
+        if meta.region != region {
+            meta.region = region;
+            changed = true;
+        }
     }
 
     if let Some(budget) = budget {
-        meta.budget = budget;
+        if meta.budget != budget {
+            meta.budget = budget;
+            changed = true;
+        }
     } else {
         let selected = driver.ask_select(&question_budget(
             &meta,
@@ -487,8 +596,11 @@ pub fn run_interview(
             datastores.len(),
             storage.len(),
         ))?;
-        meta.budget =
-            Budget::parse(&selected).ok_or_else(|| invalid_choice("budget", &selected))?;
+        let budget = Budget::parse(&selected).ok_or_else(|| invalid_choice("budget", &selected))?;
+        if meta.budget != budget {
+            meta.budget = budget;
+            changed = true;
+        }
     }
 
     let region = driver.ask_text(&question_region(
@@ -497,16 +609,19 @@ pub fn run_interview(
         datastores.len(),
         storage.len(),
     ))?;
-    if !region.trim().is_empty() && region != meta.region {
-        meta.region = region.trim().to_string();
+    let trimmed_region = region.trim();
+    if !trimmed_region.is_empty() && trimmed_region != meta.region {
+        meta.region = trimmed_region.to_string();
         changed = true;
     }
 
+    let mut used_names = collect_used_names(&compute, &datastores, &storage);
     if greenfield {
-        let collected = collect_greenfield(driver, &meta, &mut diagnostics)?;
+        let collected = collect_greenfield(driver, &meta, &used_names, &mut diagnostics)?;
         compute.extend(collected.compute);
         datastores.extend(collected.datastores);
         storage.extend(collected.storage);
+        used_names = collect_used_names(&compute, &datastores, &storage);
         changed = true;
         if compute.is_empty() {
             let mut diagnostics = diagnostics;
@@ -517,12 +632,27 @@ pub fn run_interview(
             return Ok(InterviewResult::Failed { diagnostics });
         }
     } else if compute.is_empty() {
-        let workload = driver.ask_select(&question_workload(&meta))?;
-        let names = driver.ask_text(&question_service_names(&meta))?;
+        let workload = driver.ask_select(&question_workload(
+            &meta,
+            compute.len(),
+            datastores.len(),
+            storage.len(),
+        ))?;
+        let names = driver.ask_text(&question_service_names(
+            &meta,
+            compute.len(),
+            datastores.len(),
+            storage.len(),
+        ))?;
         let kind = if workload == "vms" {
             ComputeKind::Stateful
         } else {
-            let selected = driver.ask_select(&question_service_type(&meta))?;
+            let selected = driver.ask_select(&question_service_type(
+                &meta,
+                compute.len(),
+                datastores.len(),
+                storage.len(),
+            ))?;
             parse_kind(&selected).ok_or_else(|| invalid_choice("service kind", &selected))?
         };
         for name in names
@@ -530,6 +660,24 @@ pub fn run_interview(
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
+            if name_collides(name, &used_names) {
+                let message = used_names
+                    .iter()
+                    .find(|existing| *existing == name || tf_name(existing) == tf_name(name))
+                    .map(|existing| {
+                        if existing == name {
+                            format!("duplicate service name \"{name}\" ignored")
+                        } else {
+                            format!(
+                                "service name \"{name}\" collides with existing name \"{existing}\" after Terraform sanitization; ignored"
+                            )
+                        }
+                    })
+                    .unwrap_or_else(|| format!("duplicate service name \"{name}\" ignored"));
+                diagnostics.push(warning(message));
+                continue;
+            }
+            used_names.push(name.to_string());
             compute.push(ComputeUnit {
                 name: name.to_string(),
                 source: Source::Interview,
@@ -547,8 +695,19 @@ pub fn run_interview(
                 healthcheck: None,
                 depends_on: Vec::new(),
             });
+            changed = true;
         }
-        changed = true;
+    }
+
+    if !greenfield {
+        for unit in &compute {
+            if unit.kind == ComputeKind::Stateful {
+                diagnostics.push(warning(format!(
+                    "stateful service \"{}\" is deferred; current renderer does not provide a ready stateful VM deployment",
+                    unit.name
+                )));
+            }
+        }
     }
 
     if meta.provider == ProviderId::Aws {
@@ -578,7 +737,10 @@ pub fn run_interview(
             ))?;
             let target = parse_target(&selected)
                 .ok_or_else(|| invalid_choice("compute target", &selected))?;
-            compute[index].target = Some(target);
+            if compute[index].target != Some(target) {
+                compute[index].target = Some(target);
+                changed = true;
+            }
         }
     }
 
@@ -608,6 +770,14 @@ pub fn run_interview(
                 for port in &mut unit.ports {
                     port.public = false;
                 }
+                if meta.provider == ProviderId::Aws && unit.target == Some(ComputeTarget::Apprunner)
+                {
+                    unit.target = Some(ComputeTarget::Fargate);
+                    diagnostics.push(info(format!(
+                        "service \"{}\" App Runner requires public ingress; target changed to Fargate",
+                        unit.name
+                    )));
+                }
             }
             changed = true;
         }
@@ -631,8 +801,16 @@ pub fn run_interview(
             ))?;
             let engine =
                 parse_engine(&selected).ok_or_else(|| invalid_choice("engine", &selected))?;
+            let base_name = engine_str(engine).to_string();
+            let datastore_name = unique_name(&base_name, &used_names);
+            if datastore_name != base_name {
+                diagnostics.push(warning(format!(
+                    "datastore name \"{base_name}\" is already used; using \"{datastore_name}\" instead"
+                )));
+            }
+            used_names.push(datastore_name.clone());
             datastores.push(Datastore {
-                name: engine_str(engine).to_string(),
+                name: datastore_name,
                 engine,
                 version: None,
                 detected: false,
@@ -679,11 +857,35 @@ pub fn run_interview(
             storage.len(),
         ))?;
         if !keep_volumes {
+            let removed_services = volume_nodes
+                .iter()
+                .flat_map(|node| node.shared_by.iter().cloned())
+                .collect::<Vec<_>>();
+            let removed_names = volume_nodes
+                .iter()
+                .map(|node| node.name.clone())
+                .collect::<Vec<_>>();
             storage.retain(|node| {
                 !matches!(
                     node.kind,
                     StorageKind::SharedVolume | StorageKind::LocalVolume
                 )
+            });
+            diagnostics.retain(|diagnostic| {
+                if diagnostic.stage != DiagnosticStage::Interview
+                    || diagnostic.severity != DiagnosticSeverity::Warning
+                    || !diagnostic.message.starts_with("persistent volume for \"")
+                    || !diagnostic.message.contains("remains deferred")
+                {
+                    return true;
+                }
+                let mentions_service = removed_services
+                    .iter()
+                    .any(|service| diagnostic.message.contains(&format!("\"{service}\"")));
+                let mentions_volume = removed_names
+                    .iter()
+                    .any(|name| diagnostic.message.contains(&format!("\"{name}\"")));
+                !(mentions_service || mentions_volume)
             });
             for node in &volume_nodes {
                 diagnostics.push(info(format!(
@@ -695,6 +897,7 @@ pub fn run_interview(
         }
     }
 
+    used_names = collect_used_names(&compute, &datastores, &storage);
     if storage.is_empty() {
         let has_storage = driver.ask_confirm(&question_storage_assets(
             &meta,
@@ -718,8 +921,16 @@ pub fn run_interview(
                 ]
             };
             for kind in kinds {
+                let base_name = storage_kind_str(kind).to_string();
+                let node_name = unique_name(&base_name, &used_names);
+                if node_name != base_name {
+                    diagnostics.push(warning(format!(
+                        "storage name \"{base_name}\" is already used; using \"{node_name}\" instead"
+                    )));
+                }
+                used_names.push(node_name.clone());
                 storage.push(StorageNode {
-                    name: storage_kind_str(kind).to_string(),
+                    name: node_name,
                     kind,
                     source: Source::Interview,
                     shared_by: Vec::new(),

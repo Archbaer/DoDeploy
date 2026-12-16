@@ -6,14 +6,13 @@ use super::question::{DefaultValue, Question};
 /// Human-facing driver backed by cliclack (mirrors the TS ClackDriver prompts).
 pub struct ClackDriver;
 
-fn map_error(error: std::io::Error) -> InterviewError {
-    if matches!(
-        error.kind(),
-        ErrorKind::Interrupted | ErrorKind::NotConnected
-    ) {
-        InterviewError::Cancelled("Interview cancelled".to_string())
-    } else {
-        InterviewError::Failed(format!("interview prompt failed: {error}"))
+pub(super) fn map_error(error: std::io::Error) -> InterviewError {
+    match error.kind() {
+        ErrorKind::Interrupted => InterviewError::Cancelled("Interview cancelled".to_string()),
+        ErrorKind::NotConnected => InterviewError::Failed(format!(
+            "interactive interview requires a terminal ({error}) — re-run with --no-interview or a protocol"
+        )),
+        _ => InterviewError::Failed(format!("interview prompt failed: {error}")),
     }
 }
 

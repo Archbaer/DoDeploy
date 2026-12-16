@@ -99,6 +99,31 @@ describe("projectIRSchema", () => {
       { ...minimalIR, compute: [{ name: "a", source: "compose", kind: "web", memoryMb: 0 }] },
     ],
     [
+      "non-finite cpu",
+      { ...minimalIR, compute: [{ name: "a", source: "compose", kind: "web", cpu: Infinity }] },
+    ],
+    [
+      "unsafe memory",
+      {
+        ...minimalIR,
+        compute: [{ name: "a", source: "compose", kind: "web", memoryMb: 9007199254740992 }],
+      },
+    ],
+    [
+      "zero retries",
+      {
+        ...minimalIR,
+        compute: [
+          {
+            name: "a",
+            source: "compose",
+            kind: "web",
+            healthcheck: { command: ["CMD", "true"], retries: 0 },
+          },
+        ],
+      },
+    ],
+    [
       "unknown datastore engine",
       { ...minimalIR, datastores: [{ name: "db", engine: "couchdb", detected: true }] },
     ],

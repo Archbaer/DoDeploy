@@ -233,6 +233,121 @@ fn protocol_str(protocol: Protocol) -> &'static str {
     }
 }
 
+const CONTAINER_APP_SIZES: [(f64, u64); 12] = [
+    (0.25, 512),
+    (0.5, 1024),
+    (0.75, 1536),
+    (1.0, 2048),
+    (1.25, 2560),
+    (1.5, 3072),
+    (1.75, 3584),
+    (2.0, 4096),
+    (2.5, 5120),
+    (3.0, 6144),
+    (3.5, 7168),
+    (4.0, 8192),
+];
+
+struct ContainerAppSize {
+    cpu: f64,
+    memory_mb: u64,
+    adjustments: Vec<String>,
+}
+
+fn container_app_size(unit: &ComputeUnit) -> ContainerAppSize {
+    let want_cpu = unit.cpu.unwrap_or(0.5);
+    let want_memory = unit.memory_mb.unwrap_or(1024);
+    let (cpu, memory_mb) = CONTAINER_APP_SIZES
+        .iter()
+        .copied()
+        .find(|(cpu, memory)| *cpu >= want_cpu && *memory >= want_memory)
+        .unwrap_or(CONTAINER_APP_SIZES[CONTAINER_APP_SIZES.len() - 1]);
+    let mut adjustments = Vec::new();
+    if cpu != want_cpu {
+        adjustments.push(format!("cpu {want_cpu} → {cpu}"));
+    }
+    if memory_mb != want_memory {
+        adjustments.push(format!("memory {want_memory}MiB → {memory_mb}MiB"));
+    }
+    ContainerAppSize {
+        cpu,
+        memory_mb,
+        adjustments,
+    }
+}
+
+fn azure_base_name(raw: &str) -> String {
+    let base = tf_name(raw);
+    if base.is_empty() {
+        "app".to_string()
+    } else {
+        base
+    }
+}
+
+fn truncate_azure_name(base: String, max_len: usize) -> String {
+    let mut truncated = base;
+    if truncated.len() > max_len {
+        truncated.truncate(max_len);
+    }
+    while truncated.ends_with('-') {
+        truncated.pop();
+    }
+    truncated
+}
+
+fn azure_cloud_name(raw: &str) -> String {
+    let mut base = truncate_azure_name(azure_base_name(raw), 63);
+    if base.is_empty() {
+        base = "app".to_string();
+    }
+    while base.len() < 3 {
+        base.push('a');
+    }
+    base
+}
+
+fn azure_storage_account_name(raw: &str) -> String {
+    let mut base: String = tf_name(raw)
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect();
+    if base.is_empty() {
+        base = "storageaccount".to_string();
+    }
+    if base.len() > 24 {
+        base.truncate(24);
+    }
+    while base.len() < 3 {
+        base.push('a');
+    }
+    base
+}
+
+fn duplicate_label_message(ir: &ProjectIR) -> Option<String> {
+    let names: Vec<String> = ir
+        .compute
+        .iter()
+        .filter(|unit| unit.kind != ComputeKind::Stateful)
+        .map(|unit| unit.name.clone())
+        .collect();
+    if let Some(error) = duplicate_label_error(&names, "service") {
+        return Some(error);
+    }
+    let datastore_names: Vec<String> = ir.datastores.iter().map(|d| d.name.clone()).collect();
+    if let Some(error) = duplicate_label_error(&datastore_names, "datastore") {
+        return Some(error);
+    }
+    let storage_names: Vec<String> = ir.storage.iter().map(|s| s.name.clone()).collect();
+    if let Some(error) = duplicate_label_error(&storage_names, "storage") {
+        return Some(error);
+    }
+    let mut combined = names;
+    combined.extend(datastore_names);
+    combined.extend(storage_names);
+    duplicate_label_error(&combined, "service, datastore or storage")
+}
+
 fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
@@ -270,24 +385,26 @@ fn providers_tf() -> String {
     )
 }
 
-fn variables_tf(ir: &ProjectIR) -> String {
+fn variables_tf(ir: &ProjectIR, include_builders: bool) -> String {
     let mut builder_vars = Vec::new();
-    for unit in ir.compute.iter().filter(|unit| unit.image.is_none()) {
-        let label = tf_name(&unit.name);
-        let description = match &unit.build_context {
-            Some(context) => format!(
-                "Full image URI for {} (build from {} and push to ACR)",
-                unit.name, context
-            ),
-            None => format!(
-                "Full image URI for {} — push to ACR and set via TF_VAR_{label}_image",
-                unit.name
-            ),
-        };
-        builder_vars.push(format!(
-            "variable \"{label}_image\" {{\n  type        = string\n  description = {}\n}}\n",
-            quote(&description)
-        ));
+    if include_builders {
+        for unit in ir.compute.iter().filter(|unit| unit.image.is_none()) {
+            let label = tf_name(&unit.name);
+            let description = match &unit.build_context {
+                Some(context) => format!(
+                    "Full image URI for {} (build from {} and push to ACR)",
+                    unit.name, context
+                ),
+                None => format!(
+                    "Full image URI for {} — push to ACR and set via TF_VAR_{label}_image",
+                    unit.name
+                ),
+            };
+            builder_vars.push(format!(
+                "variable \"{label}_image\" {{\n  type        = string\n  description = {}\n}}\n",
+                quote(&description)
+            ));
+        }
     }
     let builder_vars = builder_vars.join("\n");
     let mut out = String::from(HEADER);
@@ -326,7 +443,7 @@ resource "azurerm_subnet" "main" {
   name                 = "${var.project_name}-subnet"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main.name
-  address_prefixes     = ["10.0.1.0/24"]
+  address_prefixes     = [cidrsubnet(var.vpc_cidr, 8, 1)]
 }
 
 resource "azurerm_container_app_environment" "main" {
@@ -419,10 +536,10 @@ fn compute_section(ir: &ProjectIR) -> String {
         } else {
             format!("{secret_todos}\n")
         };
+        let size = container_app_size(unit);
         blocks.push(format!(
             "{prefix}resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {quoted_label}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"\n\n  template {{{min_replicas}\n    container {{\n      name   = {quoted_label}\n      image  = {image}\n      cpu    = {}\n      memory = \"{}Mi\"{command_args}{env}\n    }}\n  }}\n{ingress}\n}}",
-            unit.cpu.unwrap_or(0.5),
-            unit.memory_mb.unwrap_or(1024)
+            size.cpu, size.memory_mb
         ));
     }
     blocks.join("\n\n")
@@ -447,7 +564,7 @@ fn stateful_section(ir: &ProjectIR) -> Result<String, String> {
     ))
 }
 
-fn datastore_block(datastore: &Datastore) -> Result<String, String> {
+fn datastore_block(datastore: &Datastore, ir: &ProjectIR) -> Result<String, String> {
     let label = tf_name(&datastore.name);
     if matches!(
         datastore.engine,
@@ -459,14 +576,18 @@ fn datastore_block(datastore: &Datastore) -> Result<String, String> {
         } else {
             "azurerm_postgresql_flexible_server"
         };
+        let server_name = azure_cloud_name(&format!("{}-{}", ir.meta.name, label));
         return Ok(format!(
-            "# TODO(dodeploy): datastore {}: configure database firewall rules or delegated subnet/private DNS and Container Apps VNet integration before connecting services.\nresource \"{resource_type}\" \"{label}\" {{\n  name                   = \"${{var.project_name}}-{label}\"\n  resource_group_name    = azurerm_resource_group.main.name\n  location               = azurerm_resource_group.main.location\n  administrator_login    = \"dodeploy\"\n  administrator_password = var.db_password\n  sku_name               = \"B_Standard_B1ms\"\n  version                = \"{version}\"\n  zone                   = \"1\"\n}}",
-            json_string(&datastore.name)
+            "# TODO(dodeploy): datastore {}: configure database firewall rules or delegated subnet/private DNS and Container Apps VNet integration before connecting services.\nresource \"{resource_type}\" \"{label}\" {{\n  name                   = {}\n  resource_group_name    = azurerm_resource_group.main.name\n  location               = azurerm_resource_group.main.location\n  administrator_login    = \"dodeploy\"\n  administrator_password = var.db_password\n  sku_name               = \"B_Standard_B1ms\"\n  version                = \"{version}\"\n  zone                   = \"1\"\n}}",
+            json_string(&datastore.name),
+            quote(&server_name)
         ));
     }
     if datastore.engine == DatastoreEngine::Redis {
+        let cache_name = azure_cloud_name(&format!("{}-{}", ir.meta.name, label));
         return Ok(format!(
-            "resource \"azurerm_redis_cache\" \"{label}\" {{\n  name                 = \"${{var.project_name}}-{label}\"\n  location             = azurerm_resource_group.main.location\n  resource_group_name  = azurerm_resource_group.main.name\n  capacity             = 1\n  family               = \"C\"\n  sku_name             = \"Basic\"\n  non_ssl_port_enabled = false\n}}"
+            "resource \"azurerm_redis_cache\" \"{label}\" {{\n  name                 = {}\n  location             = azurerm_resource_group.main.location\n  resource_group_name  = azurerm_resource_group.main.name\n  capacity             = 1\n  family               = \"C\"\n  sku_name             = \"Basic\"\n  non_ssl_port_enabled = false\n}}",
+            quote(&cache_name)
         ));
     }
     Err(format!(
@@ -484,14 +605,11 @@ fn storage_account_section(ir: &ProjectIR) -> String {
     }) {
         return String::new();
     }
-    r#"resource "azurerm_storage_account" "main" {
-  name                     = replace("${var.project_name}storage", "-", "")
-  resource_group_name      = azurerm_resource_group.main.name
-  location                 = azurerm_resource_group.main.location
-  account_tier             = "Standard"
-  account_replication_type = "LRS"
-}"#
-    .to_string()
+    let account_name = azure_storage_account_name(&format!("{}storage", ir.meta.name));
+    format!(
+        "resource \"azurerm_storage_account\" \"main\" {{\n  name                     = {}\n  resource_group_name      = azurerm_resource_group.main.name\n  location                 = azurerm_resource_group.main.location\n  account_tier             = \"Standard\"\n  account_replication_type = \"LRS\"\n}}",
+        quote(&account_name)
+    )
 }
 
 fn storage_block(storage: &StorageNode) -> Result<String, String> {
@@ -513,11 +631,13 @@ fn storage_block(storage: &StorageNode) -> Result<String, String> {
 
 fn outputs_tf(ir: &ProjectIR) -> String {
     let mut lines = Vec::new();
-    for unit in ir
-        .compute
-        .iter()
-        .filter(|unit| unit.kind == ComputeKind::Web && unit.ports.iter().any(|port| port.public))
-    {
+    for unit in ir.compute.iter().filter(|unit| {
+        unit.kind == ComputeKind::Web
+            && unit
+                .ports
+                .iter()
+                .any(|port| port.public && port.protocol == Protocol::Tcp)
+    }) {
         let label = tf_name(&unit.name);
         lines.push(format!(
             "output \"service_{label}_fqdn\" {{\n  value = azurerm_container_app.{label}.ingress[0].fqdn\n}}"
@@ -580,12 +700,7 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         }
     }
 
-    let names = ir
-        .compute
-        .iter()
-        .map(|unit| unit.name.clone())
-        .collect::<Vec<_>>();
-    let dup_error = duplicate_label_error(&names, "service");
+    let dup_error = duplicate_label_message(ir);
     if let Some(message) = &dup_error {
         diagnostics.push(Diagnostic {
             stage: DiagnosticStage::Render,
@@ -593,6 +708,26 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             message: message.clone(),
             rule_id: None,
         });
+    }
+
+    for unit in ir
+        .compute
+        .iter()
+        .filter(|unit| unit.kind != ComputeKind::Stateful)
+    {
+        let size = container_app_size(unit);
+        if !size.adjustments.is_empty() {
+            diagnostics.push(Diagnostic {
+                stage: DiagnosticStage::Render,
+                severity: DiagnosticSeverity::Warning,
+                message: format!(
+                    "{}: requested Container Apps CPU/memory is not a supported combination — snapped {}",
+                    quote(&unit.name),
+                    size.adjustments.join(", ")
+                ),
+                rule_id: None,
+            });
+        }
     }
 
     for unit in ir
@@ -653,24 +788,28 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             ("stateful".to_string(), Box::new(|| stateful_section(ir))),
         ])
     };
-    let mut data_sections: Vec<Section<'_>> = Vec::new();
-    for datastore in &ir.datastores {
+    let (data_content, data_diagnostics) = if dup_error.is_some() {
+        (String::new(), Vec::new())
+    } else {
+        let mut data_sections: Vec<Section<'_>> = Vec::new();
+        for datastore in &ir.datastores {
+            data_sections.push((
+                format!("datastore-{}", datastore.name),
+                Box::new(move || datastore_block(datastore, ir)),
+            ));
+        }
         data_sections.push((
-            format!("datastore-{}", datastore.name),
-            Box::new(move || datastore_block(datastore)),
+            "storage-account".to_string(),
+            Box::new(|| Ok(storage_account_section(ir))),
         ));
-    }
-    data_sections.push((
-        "storage-account".to_string(),
-        Box::new(|| Ok(storage_account_section(ir))),
-    ));
-    for storage in &ir.storage {
-        data_sections.push((
-            format!("storage-{}", storage.name),
-            Box::new(move || storage_block(storage)),
-        ));
-    }
-    let (data_content, data_diagnostics) = render_sections(data_sections);
+        for storage in &ir.storage {
+            data_sections.push((
+                format!("storage-{}", storage.name),
+                Box::new(move || storage_block(storage)),
+            ));
+        }
+        render_sections(data_sections)
+    };
     diagnostics.extend(network_diagnostics);
     diagnostics.extend(compute_diagnostics);
     diagnostics.extend(data_diagnostics);
@@ -679,16 +818,27 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         Some(message) => format!("# TODO(dodeploy): {message}\n"),
         None => compute_content,
     };
+    let data_tf = match &dup_error {
+        Some(message) => format!("# TODO(dodeploy): {message}\n"),
+        None => data_content,
+    };
+    let outputs_file = match &dup_error {
+        Some(message) => format!("{HEADER}# TODO(dodeploy): {message}\n"),
+        None => outputs_tf(ir),
+    };
     let mut files = IndexMap::new();
     files.insert("providers.tf".to_string(), providers_tf());
-    files.insert("variables.tf".to_string(), variables_tf(ir));
+    files.insert(
+        "variables.tf".to_string(),
+        variables_tf(ir, dup_error.is_none()),
+    );
     files.insert(
         "network.tf".to_string(),
         format!("{HEADER}{network_content}"),
     );
     files.insert("compute.tf".to_string(), format!("{HEADER}{compute_tf}"));
-    files.insert("data.tf".to_string(), format!("{HEADER}{data_content}"));
-    files.insert("outputs.tf".to_string(), outputs_tf(ir));
+    files.insert("data.tf".to_string(), format!("{HEADER}{data_tf}"));
+    files.insert("outputs.tf".to_string(), outputs_file);
     RenderResult {
         files: align_files(files),
         diagnostics,
@@ -790,7 +940,7 @@ mod tests {
         }];
         let mut worker = unit("worker", ComputeKind::Worker);
         worker.image = Some("node:20".to_string());
-        worker.memory_mb = Some(512);
+        worker.memory_mb = Some(1024);
         worker.command = Some(vec!["node".to_string(), "worker.js".to_string()]);
         worker
             .env
@@ -809,7 +959,7 @@ mod tests {
         assert!(compute.contains("resource \"azurerm_container_app\" \"web-app\""));
         assert!(compute.contains("target_port      = 80"));
         assert!(compute.contains("min_replicas = 1"));
-        assert!(compute.contains("memory = \"512Mi\""));
+        assert!(compute.contains("memory = \"1024Mi\""));
         assert!(compute.contains("args   = [\"node\", \"worker.js\"]"));
         assert!(compute.contains("name  = \"NODE_ENV\""));
         let data = result.files.get("data.tf").unwrap();
@@ -823,6 +973,132 @@ mod tests {
         let outputs = result.files.get("outputs.tf").unwrap();
         assert!(outputs.contains("db_mysql_fqdn"));
         assert!(outputs.contains("service_web-app_fqdn"));
+        let network = result.files.get("network.tf").unwrap();
+        assert!(network.contains("[cidrsubnet(var.vpc_cidr, 8, 1)]"));
+        assert!(!network.contains("10.0.1.0/24"));
+    }
+
+    #[test]
+    fn missing_database_hint_is_redacted() {
+        let mut web = unit("api", ComputeKind::Web);
+        web.env.insert(
+            "DATABASE_URL".to_string(),
+            "postgres://user:secret@db.example:5432/app?sslmode=require".to_string(),
+        );
+        let recs = recommendations(&project(vec![web], Vec::new()));
+        let gap = recs
+            .iter()
+            .find(|rec| rec.rule_id == "azure.gap.missing-database")
+            .unwrap();
+        assert!(gap.rationale.contains("postgres://***@db.example:5432/app"));
+        assert!(!gap.rationale.contains("user:secret"));
+    }
+
+    #[test]
+    fn snaps_container_app_cpu_memory_to_supported_combinations() {
+        let mut tiny = unit("tiny", ComputeKind::Worker);
+        tiny.image = Some("node:20".to_string());
+        tiny.cpu = Some(0.3);
+        tiny.memory_mb = Some(700);
+        let mut requested = unit("requested", ComputeKind::Worker);
+        requested.image = Some("node:20".to_string());
+        requested.cpu = Some(1.0);
+        requested.memory_mb = Some(1024);
+        let mut huge = unit("huge", ComputeKind::Worker);
+        huge.image = Some("node:20".to_string());
+        huge.cpu = Some(8.0);
+        huge.memory_mb = Some(20000);
+        let result = render(&project(vec![tiny, requested, huge], Vec::new()));
+        let compute = result.files.get("compute.tf").unwrap();
+        let block = |label: &str| {
+            compute
+                .split(&format!("resource \"azurerm_container_app\" \"{label}\""))
+                .nth(1)
+                .unwrap()
+                .split("resource \"")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert!(block("tiny").contains("cpu    = 0.5"));
+        assert!(block("tiny").contains("memory = \"1024Mi\""));
+        assert!(block("requested").contains("cpu    = 1"));
+        assert!(block("requested").contains("memory = \"2048Mi\""));
+        assert!(block("huge").contains("cpu    = 4"));
+        assert!(block("huge").contains("memory = \"8192Mi\""));
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.severity == DiagnosticSeverity::Warning
+                && diag.message
+                    == "\"tiny\": requested Container Apps CPU/memory is not a supported combination — snapped cpu 0.3 → 0.5, memory 700MiB → 1024MiB"
+        }));
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.message
+                == "\"requested\": requested Container Apps CPU/memory is not a supported combination — snapped memory 1024MiB → 2048MiB"
+        }));
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.message
+                == "\"huge\": requested Container Apps CPU/memory is not a supported combination — snapped cpu 8 → 4, memory 20000MiB → 8192MiB"
+        }));
+    }
+
+    #[test]
+    fn outputs_only_include_fqdn_for_public_tcp_ingress() {
+        let mut web = unit("web.app", ComputeKind::Web);
+        web.image = Some("nginx".to_string());
+        web.ports = vec![Port {
+            container: 5353,
+            host: None,
+            protocol: Protocol::Udp,
+            public: true,
+        }];
+        let result = render(&project(vec![web], Vec::new()));
+        let compute = result.files.get("compute.tf").unwrap();
+        assert!(!compute.contains("ingress {"));
+        assert!(!result.files.get("outputs.tf").unwrap().contains("service_"));
+    }
+
+    #[test]
+    fn sanitizes_azure_cloud_resource_names() {
+        let mut project = project(Vec::new(), Vec::new());
+        project.meta.name = "My App!!".to_string();
+        project.datastores.push(Datastore {
+            name: "pg_db".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: None,
+            detected: true,
+        });
+        project.datastores.push(Datastore {
+            name: "cache".to_string(),
+            engine: DatastoreEngine::Redis,
+            version: None,
+            detected: true,
+        });
+        project.storage.push(StorageNode {
+            name: "assets".to_string(),
+            kind: StorageKind::StaticAssets,
+            source: Source::Compose,
+            shared_by: Vec::new(),
+            size_gb: None,
+        });
+        let result = render(&project);
+        let data = result.files.get("data.tf").unwrap();
+        assert!(data.contains("name                   = \"my-app-pg-db\""));
+        assert!(data.contains("name                 = \"my-app-cache\""));
+        assert!(data.contains("name                     = \"myappstorage\""));
+        assert!(!data.contains("var.project_name"));
+
+        assert_eq!(
+            azure_storage_account_name("My App!!storage"),
+            "myappstorage"
+        );
+        assert_eq!(azure_storage_account_name(&"A".repeat(40)), "a".repeat(24));
+        assert_eq!(azure_storage_account_name("!!!"), "app");
+        assert_eq!(azure_storage_account_name("ab"), "aba");
+        assert_eq!(azure_cloud_name("My Server!!"), "my-server");
+        assert_eq!(azure_cloud_name("a"), "aaa");
+        let long = azure_cloud_name(&"a".repeat(80));
+        assert!(long.len() <= 63);
+        assert!(!long.ends_with('-'));
     }
 
     #[test]
@@ -866,6 +1142,196 @@ mod tests {
                 .get("data.tf")
                 .unwrap()
                 .contains("# TODO(dodeploy): section \"datastore-mongo\" failed to render")
+        );
+    }
+
+    #[test]
+    fn render_reports_duplicate_labels_across_categories_and_suppresses_outputs() {
+        let duplicate = unit("web.a", ComputeKind::Web);
+        let duplicate2 = unit("web-a", ComputeKind::Web);
+        let mut dupe_project = project(vec![duplicate, duplicate2], Vec::new());
+        dupe_project.datastores.push(Datastore {
+            name: "db".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: None,
+            detected: true,
+        });
+        dupe_project.storage.push(StorageNode {
+            name: "assets".to_string(),
+            kind: StorageKind::StaticAssets,
+            source: Source::Compose,
+            shared_by: Vec::new(),
+            size_gb: None,
+        });
+        let result = render(&dupe_project);
+        assert!(result.files.get("compute.tf").unwrap().starts_with(
+            "# Generated by DoDeploy — review before applying.\n# TODO(dodeploy): service names"
+        ));
+        assert!(
+            result
+                .files
+                .get("data.tf")
+                .unwrap()
+                .contains("TODO(dodeploy): service names")
+        );
+        assert!(
+            result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("TODO(dodeploy): service names")
+        );
+        assert!(
+            !result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("output \"")
+        );
+        assert!(!result.files.get("data.tf").unwrap().contains("resource \""));
+        assert!(
+            !result
+                .files
+                .get("variables.tf")
+                .unwrap()
+                .contains("_image\"")
+        );
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.severity == DiagnosticSeverity::Error
+                && diag
+                    .message
+                    .contains("both sanitize to Terraform label \"web-a\"")
+        }));
+
+        let duplicate_datastores = project(
+            Vec::new(),
+            vec![
+                Datastore {
+                    name: "db.one".to_string(),
+                    engine: DatastoreEngine::Postgres,
+                    version: None,
+                    detected: true,
+                },
+                Datastore {
+                    name: "db-one".to_string(),
+                    engine: DatastoreEngine::Redis,
+                    version: None,
+                    detected: true,
+                },
+            ],
+        );
+        let result = render(&duplicate_datastores);
+        assert!(
+            result
+                .files
+                .get("data.tf")
+                .unwrap()
+                .contains("TODO(dodeploy): datastore names")
+        );
+        assert!(
+            result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("TODO(dodeploy)")
+        );
+        assert!(!result.files.get("data.tf").unwrap().contains("resource \""));
+        assert!(
+            !result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("output \"")
+        );
+
+        let duplicate_storage = {
+            let mut p = project(Vec::new(), Vec::new());
+            p.storage.push(StorageNode {
+                name: "assets_one".to_string(),
+                kind: StorageKind::StaticAssets,
+                source: Source::Compose,
+                shared_by: Vec::new(),
+                size_gb: None,
+            });
+            p.storage.push(StorageNode {
+                name: "assets-one".to_string(),
+                kind: StorageKind::Uploads,
+                source: Source::Compose,
+                shared_by: Vec::new(),
+                size_gb: None,
+            });
+            p
+        };
+        let result = render(&duplicate_storage);
+        assert!(
+            result
+                .files
+                .get("data.tf")
+                .unwrap()
+                .contains("TODO(dodeploy): storage names")
+        );
+        assert!(!result.files.get("data.tf").unwrap().contains("resource \""));
+        assert!(
+            !result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("output \"")
+        );
+
+        let cross = {
+            let mut web = unit("cache", ComputeKind::Web);
+            web.image = Some("nginx".to_string());
+            project(
+                vec![web],
+                vec![Datastore {
+                    name: "cache".to_string(),
+                    engine: DatastoreEngine::Redis,
+                    version: None,
+                    detected: true,
+                }],
+            )
+        };
+        let result = render(&cross);
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.severity == DiagnosticSeverity::Error
+                && diag.message.contains("service, datastore or storage names")
+        }));
+        assert!(
+            !result
+                .files
+                .get("compute.tf")
+                .unwrap()
+                .contains("resource \"")
+        );
+        assert!(
+            !result
+                .files
+                .get("outputs.tf")
+                .unwrap()
+                .contains("output \"")
+        );
+    }
+
+    #[test]
+    fn stateful_duplicate_labels_are_not_rendered_errors() {
+        let mut one = unit("legacy.one", ComputeKind::Stateful);
+        one.image = Some("postgres:16".to_string());
+        let mut two = unit("legacy-one", ComputeKind::Stateful);
+        two.image = Some("postgres:16".to_string());
+        let result = render(&project(vec![one, two], Vec::new()));
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|diag| diag.severity == DiagnosticSeverity::Error)
+        );
+        assert!(
+            result
+                .files
+                .get("compute.tf")
+                .unwrap()
+                .contains("section \"stateful\" failed to render")
         );
     }
 }

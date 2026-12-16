@@ -212,7 +212,7 @@ fn provider_options() -> Vec<QuestionOption> {
         (
             "azure",
             "Azure",
-            "Container Apps, Flexible Server, Key Vault…",
+            "Container Apps, Flexible Server, Blob storage…",
         ),
     ])
 }
@@ -363,7 +363,7 @@ pub fn question_provider(
         provider_options(),
     )
     .with_details(&[
-        "AWS renders ECS Fargate/App Runner/EC2, RDS, ElastiCache and S3; GCP renders Cloud Run, Cloud SQL, Memorystore and GCS; Azure renders Container Apps, Flexible Server and Key Vault.",
+        "AWS renders ECS Fargate/App Runner/EC2, RDS, ElastiCache and S3; GCP renders Cloud Run, Cloud SQL, Memorystore and GCS; Azure renders Container Apps, Flexible Server, Redis Cache and Blob storage; Key Vault references remain deferred TODOs.",
         "Skipped when --provider is supplied.",
     ])
     .with_state(&state_for(meta, compute, datastores, storage))
@@ -409,7 +409,12 @@ pub fn question_region(
     .with_state(&state_for(meta, compute, datastores, storage))
 }
 
-pub fn question_workload(meta: &crate::ir::Meta) -> Question {
+pub fn question_workload(
+    meta: &crate::ir::Meta,
+    compute: usize,
+    datastores: usize,
+    storage: usize,
+) -> Question {
     Question::select(
         "workload",
         "What kind of workloads?",
@@ -417,20 +422,30 @@ pub fn question_workload(meta: &crate::ir::Meta) -> Question {
         workload_options(),
     )
     .with_details(&["Containers are recommended for most workloads; VMs are for stateful or legacy workloads and render as deferred stateful service entries."])
-    .with_state(&state_for(meta, 0, 0, 0))
+    .with_state(&state_for(meta, compute, datastores, storage))
 }
 
-pub fn question_service_names(meta: &crate::ir::Meta) -> Question {
+pub fn question_service_names(
+    meta: &crate::ir::Meta,
+    compute: usize,
+    datastores: usize,
+    storage: usize,
+) -> Question {
     Question::text(
         "service-names",
         "Service names (comma separated)?",
         "Creates compose-origin service entries for each listed name so the rest of the interview can size and target them.",
     )
     .with_details(&["Names are trimmed and blank items are ignored; each becomes a compute unit."])
-    .with_state(&state_for(meta, 0, 0, 0))
+    .with_state(&state_for(meta, compute, datastores, storage))
 }
 
-pub fn question_service_type(meta: &crate::ir::Meta) -> Question {
+pub fn question_service_type(
+    meta: &crate::ir::Meta,
+    compute: usize,
+    datastores: usize,
+    storage: usize,
+) -> Question {
     Question::select(
         "service-type",
         "Service type?",
@@ -438,7 +453,7 @@ pub fn question_service_type(meta: &crate::ir::Meta) -> Question {
         kind_options(),
     )
     .with_details(&["Web services collect HTTP port intent; stateful services are deferred by the current renderers."])
-    .with_state(&state_for(meta, 0, 0, 0))
+    .with_state(&state_for(meta, compute, datastores, storage))
 }
 
 pub fn question_add_service(

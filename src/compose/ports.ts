@@ -39,14 +39,33 @@ export function durationToSeconds(raw: string): number | undefined {
   return Math.max(1, Math.round(total));
 }
 
+const isUnspecifiedIpv6 = (raw: string): boolean => {
+  if (!raw.includes(":")) return false;
+  const doubleColon = raw.indexOf("::");
+  if (doubleColon !== -1 && raw.indexOf("::", doubleColon + 2) !== -1) return false;
+  const groups = raw.split("::").flatMap((part) => (part === "" ? [] : part.split(":")));
+  if (groups.some((group) => !/^0{1,4}$/i.test(group))) return false;
+  return doubleColon === -1 ? groups.length === 8 : groups.length < 8;
+};
+
 /** Host IPs that mean "all interfaces" — anything else explicit is a restricted binding. */
-const isWildcardHostIp = (ip: string): boolean => ip === "0.0.0.0" || ip === "::" || ip === "[::]";
+const isWildcardHostIp = (ip: string): boolean => {
+  const trimmed = ip.trim();
+  if (trimmed === "0.0.0.0") return true;
+  const inner = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  return isUnspecifiedIpv6(inner);
+};
 
 export function toPort(
   spec: ComposePort,
   serviceName: string,
   diagnostics: DiagnosticLike[],
 ): Port | undefined {
+  const normalizeHostIp = (raw: string | undefined): string | undefined => {
+    if (raw === undefined) return undefined;
+    const trimmed = raw.trim();
+    return trimmed.toLowerCase() === "localhost" ? "localhost" : trimmed;
+  };
   const restrict = (hostIp: string): void => {
     diagnostics.push({
       stage: "normalize",
@@ -58,7 +77,7 @@ export function toPort(
   if (typeof spec === "object" && "target" in spec) {
     const published = spec.published === undefined ? undefined : Number(spec.published);
     const validHost = published !== undefined && Number.isInteger(published);
-    const hostIp = spec.host_ip;
+    const hostIp = normalizeHostIp(spec.host_ip);
     const restricted = hostIp !== undefined && !isWildcardHostIp(hostIp);
     if (restricted && validHost) restrict(hostIp);
     return {
@@ -69,7 +88,7 @@ export function toPort(
     };
   }
 
-  let raw = String(spec);
+  let raw = String(spec).trim();
   if (raw.includes("-")) {
     diagnostics.push({
       stage: "normalize",
@@ -80,8 +99,8 @@ export function toPort(
   }
 
   // Optional leading host IP: IPv4, [bracketed IPv6] or localhost (Compose short syntax).
-  const ipMatch = /^(\[[0-9a-fA-F:]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost):/.exec(raw);
-  const hostIp = ipMatch?.[1];
+  const ipMatch = /^(\[[^\]]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost):/i.exec(raw);
+  const hostIp = normalizeHostIp(ipMatch?.[1]);
   if (ipMatch) raw = raw.slice(ipMatch[0].length);
   const restricted = hostIp !== undefined && !isWildcardHostIp(hostIp);
 

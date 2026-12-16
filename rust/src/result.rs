@@ -169,4 +169,14 @@ mod tests {
         assert_eq!(mapped.stage, "render");
         assert_eq!(mapped.severity, "error");
     }
+
+    #[test]
+    fn maps_spec_validation_diagnostics_to_input_invalid() {
+        let diagnostic = Diagnostic::error(DiagnosticStage::Spec, "meta.name: must not be empty");
+        let mapped = CommandDiagnostic::from_diagnostic(&diagnostic);
+        assert_eq!(mapped.code, "input.invalid");
+        assert_eq!(mapped.stage, "spec");
+        assert_eq!(mapped.severity, "error");
+        assert_eq!(mapped.message, "meta.name: must not be empty");
+    }
 }

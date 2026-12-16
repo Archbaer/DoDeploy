@@ -576,10 +576,13 @@ fn run_generate(
             println!("\nNext: cd {out} && terraform init && terraform plan");
             ExitCode::SUCCESS
         }
-        GenerateOutcome::Error { diagnostics } => {
+        GenerateOutcome::Error {
+            provider: outcome_provider,
+            diagnostics,
+        } => {
             if protocol_mode || json {
                 let result = CommandResult::new("generate", CommandStatus::Error)
-                    .with_provider(provider)
+                    .with_provider(outcome_provider.or(provider))
                     .with_diagnostics(mapped(&diagnostics));
                 if protocol_mode {
                     write_result_event(&result);

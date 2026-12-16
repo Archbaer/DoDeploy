@@ -9,6 +9,14 @@ resource "google_cloud_run_v2_job" "worker" {
         image = "busybox:1.36"
         args  = ["sh", "-c", "sleep 3600"]
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 

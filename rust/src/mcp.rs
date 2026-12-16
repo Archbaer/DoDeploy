@@ -1,7 +1,6 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
@@ -14,6 +13,7 @@ use crate::providers;
 use crate::result::{CommandDiagnostic, CommandResult, CommandStatus, cmd_diagnostic};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[DEFAULT_PROTOCOL_VERSION];
 const CAPABILITIES_URI: &str = "dodeploy://capabilities";
 const DEFAULT_OUT: &str = "dodeploy-infra";
 
@@ -21,17 +21,27 @@ const DEFAULT_OUT: &str = "dodeploy-infra";
 pub fn serve() {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = stdout.lock();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if let Some(response) = handle_message(&line)
-            && writeln!(out, "{response}").is_err()
-        {
-            break;
+    let _ = serve_stream(stdin.lock(), stdout.lock());
+}
+
+fn serve_stream<R: BufRead, W: Write>(mut input: R, mut out: W) -> io::Result<()> {
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        if input.read_until(b'\n', &mut buffer)? == 0 {
+            return Ok(());
         }
-        if out.flush().is_err() {
-            break;
+        if let Some(response) = handle_line_bytes(&buffer) {
+            writeln!(out, "{response}")?;
         }
+        out.flush()?;
+    }
+}
+
+fn handle_line_bytes(line: &[u8]) -> Option<String> {
+    match std::str::from_utf8(line) {
+        Ok(text) => handle_message(text),
+        Err(_) => Some(error_response(Value::Null, -32700, "Parse error")),
     }
 }
 
@@ -99,10 +109,21 @@ fn error_response(id: Value, code: i64, message: &str) -> String {
 fn dispatch(method: &str, params: Option<&Map<String, Value>>) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
-            let protocol_version = params
-                .and_then(|map| map.get("protocolVersion"))
-                .and_then(Value::as_str)
-                .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let protocol_version = match params.and_then(|map| map.get("protocolVersion")) {
+                None => DEFAULT_PROTOCOL_VERSION,
+                Some(Value::String(version))
+                    if SUPPORTED_PROTOCOL_VERSIONS.contains(&version.as_str()) =>
+                {
+                    version.as_str()
+                }
+                Some(Value::String(_)) => DEFAULT_PROTOCOL_VERSION,
+                Some(_) => {
+                    return Err((
+                        -32602,
+                        "Invalid params: protocolVersion must be a string".to_string(),
+                    ));
+                }
+            };
             Ok(json!({
                 "protocolVersion": protocol_version,
                 "capabilities": {"tools": {}, "resources": {}},
@@ -152,7 +173,6 @@ fn tool_definitions() -> Value {
                     "spec": {"type": "object", "description": "ProjectIR JSON object"},
                     "provider": {"type": "string", "enum": ["aws", "gcp", "azure"]},
                     "budget": {"type": "string", "enum": ["cheapest", "balanced", "production"]},
-                    "name": {"type": "string", "description": "Project name"},
                     "out": {"type": "string", "description": "Output directory (writes files when provided)"},
                     "preview": {"type": "boolean", "description": "Render without writing files"},
                 },
@@ -313,32 +333,32 @@ fn analyze_tool(args: &Map<String, Value>) -> Value {
     text_content(result.to_json())
 }
 
-fn write_temp_spec(content: &str) -> io::Result<(PathBuf, String)> {
-    let dir = std::env::temp_dir();
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    for attempt in 0..100 {
-        let path = dir.join(format!("dodeploy-mcp-{pid}-{nanos}-{attempt}.json"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(content.as_bytes()) {
-                    let _ = fs::remove_file(&path);
-                    return Err(error);
-                }
-                let text = path.to_string_lossy().into_owned();
-                return Ok((path, text));
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
+struct TempSpec {
+    _file: tempfile::NamedTempFile,
+    path: String,
+}
+
+impl TempSpec {
+    fn path(&self) -> &str {
+        &self.path
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "cannot allocate temporary spec file",
-    ))
+}
+
+fn utf8_path(path: &Path) -> io::Result<String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("temporary spec path is not valid UTF-8: {}", path.display()),
+        )
+    })
+}
+
+fn write_temp_spec(content: &str) -> io::Result<TempSpec> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    let path = utf8_path(file.path())?;
+    file.write_all(content.as_bytes())?;
+    file.flush()?;
+    Ok(TempSpec { _file: file, path })
 }
 
 fn generate_tool(args: &Map<String, Value>) -> Value {
@@ -384,18 +404,23 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
             );
         }
     };
-    let name = match string_arg(args, "name") {
-        Ok(name) => name,
-        Err(message) => {
-            return command_error("generate", provider_arg, "input", message, "input.invalid");
-        }
-    };
     let out = match string_arg(args, "out") {
         Ok(out) => out,
         Err(message) => {
             return command_error("generate", provider_arg, "input", message, "input.invalid");
         }
     };
+    if let Some(out) = out
+        && out.trim().is_empty()
+    {
+        return command_error(
+            "generate",
+            provider_arg,
+            "input",
+            "out must not be empty",
+            "input.invalid",
+        );
+    }
     let preview_arg = match args.get("preview") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(value)) => Some(*value),
@@ -452,7 +477,7 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
                 }
             };
             match write_temp_spec(&content) {
-                Ok((path, text)) => Some((path, text)),
+                Ok(spec_file) => Some(spec_file),
                 Err(error) => {
                     return command_error(
                         "generate",
@@ -468,18 +493,16 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
     };
     let options = GenerateOptions {
         compose_path: path,
-        spec_path: spec_path.as_ref().map(|(_, path)| path.as_str()),
+        spec_path: spec_path.as_ref().map(TempSpec::path),
         provider,
         budget,
-        project_name: name,
+        project_name: None,
         out_dir,
         interview: false,
         preview,
     };
     let outcome = generate_project(&options);
-    if let Some((path, _)) = spec_path {
-        let _ = fs::remove_file(path);
-    }
+    drop(spec_path);
 
     match outcome {
         GenerateOutcome::Success {
@@ -508,7 +531,10 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
             result.deferred = deferred;
             text_content(result.to_json())
         }
-        GenerateOutcome::Error { diagnostics } => {
+        GenerateOutcome::Error {
+            diagnostics,
+            provider: _,
+        } => {
             let result = CommandResult::new("generate", CommandStatus::Error)
                 .with_provider(provider)
                 .with_diagnostics(mapped(&diagnostics));
@@ -541,6 +567,8 @@ fn doctor_tool(args: &Map<String, Value>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     fn call(request: Value) -> Value {
@@ -562,22 +590,30 @@ mod tests {
 
     #[test]
     fn initialize_negotiates_protocol_version() {
-        let response = call(json!({
+        let supported = call(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26"},
+            "params": {"protocolVersion": "2024-11-05"},
         }));
-        assert_eq!(response["jsonrpc"], "2.0");
-        assert_eq!(response["id"], 1);
-        assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(response["result"]["capabilities"]["tools"], json!({}));
-        assert_eq!(response["result"]["capabilities"]["resources"], json!({}));
-        assert_eq!(response["result"]["serverInfo"]["name"], "dodeploy");
+        assert_eq!(supported["jsonrpc"], "2.0");
+        assert_eq!(supported["id"], 1);
+        assert_eq!(supported["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(supported["result"]["capabilities"]["tools"], json!({}));
+        assert_eq!(supported["result"]["capabilities"]["resources"], json!({}));
+        assert_eq!(supported["result"]["serverInfo"]["name"], "dodeploy");
         assert_eq!(
-            response["result"]["serverInfo"]["version"],
+            supported["result"]["serverInfo"]["version"],
             env!("CARGO_PKG_VERSION")
         );
+
+        let unsupported = call(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        }));
+        assert_eq!(unsupported["result"]["protocolVersion"], "2024-11-05");
 
         let default = call(json!({
             "jsonrpc": "2.0",
@@ -586,6 +622,15 @@ mod tests {
         }));
         assert_eq!(default["id"], "init");
         assert_eq!(default["result"]["protocolVersion"], "2024-11-05");
+
+        let invalid = call(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "initialize",
+            "params": {"protocolVersion": 20241105},
+        }));
+        assert_eq!(invalid["id"], 3);
+        assert_eq!(invalid["error"]["code"], -32602);
     }
 
     #[test]
@@ -617,6 +662,14 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(tool["inputSchema"]["properties"].is_object());
         }
+        let generate = tools
+            .iter()
+            .find(|tool| tool["name"] == "dodeploy_generate")
+            .expect("generate tool");
+        assert!(
+            generate["inputSchema"]["properties"].get("name").is_none(),
+            "unused name parameter must not be advertised"
+        );
     }
 
     #[test]
@@ -804,6 +857,101 @@ mod tests {
             "params": {"uri": "dodeploy://missing"},
         }));
         assert_eq!(unknown["error"]["code"], -32002);
+    }
+
+    #[test]
+    fn generate_tool_rejects_empty_out() {
+        let spec = json!({
+            "meta": {"name": "demo"},
+            "compute": [{"name": "api", "source": "compose", "kind": "web", "image": "nginx:latest"}],
+        });
+        for out in ["", "   ", "\t\n"] {
+            let response = call(json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "dodeploy_generate",
+                    "arguments": {"spec": spec, "out": out},
+                },
+            }));
+            assert_eq!(response["result"]["isError"], true);
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            let payload: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(payload["command"], "generate");
+            assert_eq!(payload["status"], "error");
+            assert_eq!(payload["diagnostics"][0]["code"], "input.invalid");
+        }
+    }
+
+    #[test]
+    fn serve_stream_reports_invalid_utf8_and_continues() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+        input.extend_from_slice(b"\xff\xfe\n");
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}");
+        let mut output = Vec::new();
+        serve_stream(io::Cursor::new(input), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let responses: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 4);
+        assert_eq!(responses[0]["id"], 1);
+        assert_eq!(responses[0]["result"], json!({}));
+        assert_eq!(responses[1]["id"], Value::Null);
+        assert_eq!(responses[1]["error"]["code"], -32700);
+        assert_eq!(responses[2]["id"], 2);
+        assert_eq!(responses[2]["result"], json!({}));
+        assert_eq!(responses[3]["id"], 3);
+        assert_eq!(responses[3]["result"], json!({}));
+
+        let invalid = handle_line_bytes(&[0xff, 0xfe]).unwrap();
+        let parsed: Value = serde_json::from_str(&invalid).unwrap();
+        assert_eq!(parsed["id"], Value::Null);
+        assert_eq!(parsed["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn temp_spec_is_private_and_cleaned_up() {
+        let spec = write_temp_spec("{\"meta\":{}}").unwrap();
+        let path = Path::new(spec.path()).to_path_buf();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"meta\":{}}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        drop(spec);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn temp_spec_is_cleaned_up_on_panic() {
+        let spec = write_temp_spec("{}").unwrap();
+        let path = Path::new(spec.path()).to_path_buf();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _spec = spec;
+            panic!("simulated panic");
+        }));
+        assert!(result.is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn utf8_path_rejects_non_utf8() {
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let path = Path::new(OsStr::from_bytes(b"bad-\xff-dir"));
+            let error = utf8_path(path).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("not valid UTF-8"));
+        }
     }
 
     #[test]

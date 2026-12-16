@@ -34,6 +34,7 @@ pub enum GenerateOutcome {
         deferred: Vec<String>,
     },
     Error {
+        provider: Option<ProviderId>,
         diagnostics: Vec<Diagnostic>,
     },
 }
@@ -44,9 +45,25 @@ pub enum GenerateDriverOutcome {
     Cancelled(String),
 }
 
-fn fail(message: impl Into<String>) -> GenerateOutcome {
+fn error_outcome(provider: Option<ProviderId>, diagnostics: Vec<Diagnostic>) -> GenerateOutcome {
     GenerateOutcome::Error {
-        diagnostics: vec![Diagnostic::error(DiagnosticStage::Compose, message)],
+        provider,
+        diagnostics,
+    }
+}
+
+fn fail(provider: Option<ProviderId>, message: impl Into<String>) -> GenerateOutcome {
+    error_outcome(
+        provider,
+        vec![Diagnostic::error(DiagnosticStage::Compose, message)],
+    )
+}
+
+fn default_region(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Aws => "us-east-1",
+        ProviderId::Gcp => "us-central1",
+        ProviderId::Azure => "eastus",
     }
 }
 
@@ -80,9 +97,10 @@ fn parse_spec(content: &str) -> Result<ProjectIR, Diagnostic> {
 pub fn generate_project(options: &GenerateOptions<'_>) -> GenerateOutcome {
     match generate_project_with_driver(options, None) {
         GenerateDriverOutcome::Outcome(outcome) => outcome,
-        GenerateDriverOutcome::Cancelled(message) => GenerateOutcome::Error {
-            diagnostics: vec![Diagnostic::error(DiagnosticStage::Interview, message)],
-        },
+        GenerateDriverOutcome::Cancelled(message) => error_outcome(
+            options.provider,
+            vec![Diagnostic::error(DiagnosticStage::Interview, message)],
+        ),
     }
 }
 
@@ -93,11 +111,10 @@ pub fn generate_project_with_driver(
     match generate_project_inner(options, driver) {
         Ok(outcome) => GenerateDriverOutcome::Outcome(outcome),
         Err(InterviewError::Cancelled(message)) => GenerateDriverOutcome::Cancelled(message),
-        Err(InterviewError::Failed(message)) => {
-            GenerateDriverOutcome::Outcome(GenerateOutcome::Error {
-                diagnostics: vec![Diagnostic::error(DiagnosticStage::Interview, message)],
-            })
-        }
+        Err(InterviewError::Failed(message)) => GenerateDriverOutcome::Outcome(error_outcome(
+            options.provider,
+            vec![Diagnostic::error(DiagnosticStage::Interview, message)],
+        )),
     }
 }
 
@@ -113,17 +130,13 @@ fn generate_project_inner(
             let content = match read_spec(spec_path) {
                 Ok(content) => content,
                 Err(diagnostic) => {
-                    return Ok(GenerateOutcome::Error {
-                        diagnostics: vec![diagnostic],
-                    });
+                    return Ok(error_outcome(options.provider, vec![diagnostic]));
                 }
             };
             match parse_spec(&content) {
                 Ok(ir) => ir,
                 Err(diagnostic) => {
-                    return Ok(GenerateOutcome::Error {
-                        diagnostics: vec![diagnostic],
-                    });
+                    return Ok(error_outcome(options.provider, vec![diagnostic]));
                 }
             }
         }
@@ -131,7 +144,12 @@ fn generate_project_inner(
             Some(path) => {
                 let content = match fs::read_to_string(path) {
                     Ok(content) => content,
-                    Err(_) => return Ok(fail(format!("cannot read compose file: {path}"))),
+                    Err(_) => {
+                        return Ok(fail(
+                            options.provider,
+                            format!("cannot read compose file: {path}"),
+                        ));
+                    }
                 };
                 match normalize_source(&content) {
                     Ok(normalized) => {
@@ -143,23 +161,28 @@ fn generate_project_inner(
                             .iter()
                             .find(|diagnostic| diagnostic.stage == DiagnosticStage::Parse)
                         {
-                            return Ok(fail(format!("invalid compose file: {}", first.message)));
+                            return Ok(fail(
+                                options.provider,
+                                format!("invalid compose file: {}", first.message),
+                            ));
                         }
-                        return Ok(GenerateOutcome::Error {
-                            diagnostics: errors,
-                        });
+                        return Ok(error_outcome(options.provider, errors));
                     }
                 }
             }
             None => {
                 if !interview {
                     return Ok(fail(
+                        options.provider,
                         "no compose file given — drop --no-interview to answer a few questions instead",
                     ));
                 }
                 let project_name = options.project_name.unwrap_or("app");
                 if project_name.trim().is_empty() {
-                    return Ok(fail("project name must not be empty — pass --name <name>"));
+                    return Ok(fail(
+                        options.provider,
+                        "project name must not be empty — pass --name <name>",
+                    ));
                 }
                 ProjectIR {
                     meta: Meta::new(project_name, Source::Interview),
@@ -176,6 +199,7 @@ fn generate_project_inner(
         ir.meta.provider = provider;
     } else if !interview && !from_spec {
         return Ok(fail(
+            None,
             "provider required in non-interactive mode: pass --provider aws|gcp|azure",
         ));
     }
@@ -184,9 +208,25 @@ fn generate_project_inner(
         ir.meta.budget = budget;
     }
 
+    if !interview && ir.meta.region == "us-east-1" && ir.meta.provider != ProviderId::Aws {
+        ir.meta.region = default_region(ir.meta.provider).to_string();
+    }
+
+    if from_spec {
+        let issues = crate::ir::validate_ir(&ir);
+        if !issues.is_empty() {
+            let diagnostics = issues
+                .into_iter()
+                .map(|issue| Diagnostic::error(DiagnosticStage::Spec, issue))
+                .collect();
+            return Ok(error_outcome(Some(ir.meta.provider), diagnostics));
+        }
+    }
+
     if interview {
         let Some(driver) = driver else {
             return Ok(fail(
+                options.provider,
                 "interview requested but no interview driver is available",
             ));
         };
@@ -201,9 +241,7 @@ fn generate_project_inner(
             InterviewResult::Failed {
                 diagnostics: interview_diagnostics,
             } => {
-                return Ok(GenerateOutcome::Error {
-                    diagnostics: interview_diagnostics,
-                });
+                return Ok(error_outcome(options.provider, interview_diagnostics));
             }
         }
     }
@@ -217,7 +255,7 @@ fn generate_project_inner(
         .iter()
         .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
     {
-        return Ok(GenerateOutcome::Error { diagnostics });
+        return Ok(error_outcome(Some(provider), diagnostics));
     }
 
     let deferred = rendered
@@ -244,7 +282,7 @@ fn generate_project_inner(
         Ok(written) => written,
         Err(message) => {
             diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
-            return Ok(GenerateOutcome::Error { diagnostics });
+            return Ok(error_outcome(Some(provider), diagnostics));
         }
     };
 
@@ -306,9 +344,222 @@ mod tests {
                 assert!(!out_dir.exists(), "preview must not create the output dir");
                 assert!(!deferred.iter().any(|line| !line.contains("TODO(dodeploy)")));
             }
-            GenerateOutcome::Error { diagnostics } => {
+            GenerateOutcome::Error { diagnostics, .. } => {
                 panic!("expected preview success, got {diagnostics:?}")
             }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn temp_dir(prefix: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dodeploy-{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn spec_provider_selects_default_region_and_preserves_explicit_region() {
+        let dir = temp_dir("spec-region");
+        let out_dir = dir.join("out");
+        for (provider, expected_region) in [("gcp", "us-central1"), ("azure", "eastus")] {
+            let spec_path = dir.join(format!("{provider}.json"));
+            fs::write(
+                &spec_path,
+                format!(
+                    r#"{{"meta":{{"name":"demo","provider":"{provider}"}},"compute":[{{"name":"api","source":"compose","kind":"web","image":"nginx:latest"}}]}}"#
+                ),
+            )
+            .unwrap();
+            let options = GenerateOptions {
+                compose_path: None,
+                spec_path: Some(spec_path.to_str().unwrap()),
+                provider: None,
+                budget: None,
+                project_name: None,
+                out_dir: out_dir.to_str().unwrap(),
+                interview: false,
+                preview: true,
+            };
+            match generate_project(&options) {
+                GenerateOutcome::Success { preview, .. } => {
+                    let preview = preview.expect("preview files");
+                    assert!(
+                        preview["variables.tf"]
+                            .contains(&format!("default = \"{expected_region}\"")),
+                        "{}",
+                        preview["variables.tf"]
+                    );
+                    assert!(!preview["variables.tf"].contains("us-east-1"));
+                }
+                GenerateOutcome::Error { diagnostics, .. } => {
+                    panic!("expected success, got {diagnostics:?}")
+                }
+            }
+        }
+
+        let explicit_spec = dir.join("explicit.json");
+        fs::write(
+            &explicit_spec,
+            r#"{"meta":{"name":"demo","provider":"gcp","region":"europe-west1"},"compute":[{"name":"api","source":"compose","kind":"web","image":"nginx:latest"}]}"#,
+        )
+        .unwrap();
+        let options = GenerateOptions {
+            compose_path: None,
+            spec_path: Some(explicit_spec.to_str().unwrap()),
+            provider: None,
+            budget: None,
+            project_name: None,
+            out_dir: out_dir.to_str().unwrap(),
+            interview: false,
+            preview: true,
+        };
+        match generate_project(&options) {
+            GenerateOutcome::Success { preview, .. } => {
+                let preview = preview.expect("preview files");
+                assert!(
+                    preview["variables.tf"].contains("default = \"europe-west1\""),
+                    "{}",
+                    preview["variables.tf"]
+                );
+                assert!(!preview["variables.tf"].contains("us-central1"));
+            }
+            GenerateOutcome::Error { diagnostics, .. } => {
+                panic!("expected success, got {diagnostics:?}")
+            }
+        }
+        assert!(!out_dir.exists(), "preview must not create the output dir");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compose_non_interactive_applies_provider_default_region() {
+        let dir = temp_dir("compose-region");
+        let compose_path = dir.join("compose.yaml");
+        let out_dir = dir.join("out");
+        fs::write(
+            &compose_path,
+            "services:\n  api:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n",
+        )
+        .unwrap();
+        let options = GenerateOptions {
+            compose_path: Some(compose_path.to_str().unwrap()),
+            spec_path: None,
+            provider: Some(ProviderId::Azure),
+            budget: None,
+            project_name: None,
+            out_dir: out_dir.to_str().unwrap(),
+            interview: false,
+            preview: true,
+        };
+        match generate_project(&options) {
+            GenerateOutcome::Success {
+                provider, preview, ..
+            } => {
+                assert_eq!(provider, ProviderId::Azure);
+                let preview = preview.expect("preview files");
+                assert!(
+                    preview["variables.tf"].contains("default = \"eastus\""),
+                    "{}",
+                    preview["variables.tf"]
+                );
+                assert!(!preview["variables.tf"].contains("us-east-1"));
+            }
+            GenerateOutcome::Error { diagnostics, .. } => {
+                panic!("expected success, got {diagnostics:?}")
+            }
+        }
+        assert!(!out_dir.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spec_validation_rejects_invalid_ir_before_render_or_write() {
+        let dir = temp_dir("spec-validation");
+        let spec_path = dir.join("invalid.json");
+        let out_dir = dir.join("out");
+        fs::write(
+            &spec_path,
+            r#"{"meta":{"name":"demo","provider":"gcp"},"compute":[{"name":"","source":"compose","kind":"web","ports":[{"container":0}]}],"network":{"vpcCidr":"999.0.0.0/16","availabilityZones":2,"publicIngress":false,"loadBalancer":"none","serviceDiscovery":false,"securityGroupRules":[]}}"#,
+        )
+        .unwrap();
+        let options = GenerateOptions {
+            compose_path: None,
+            spec_path: Some(spec_path.to_str().unwrap()),
+            provider: None,
+            budget: None,
+            project_name: None,
+            out_dir: out_dir.to_str().unwrap(),
+            interview: false,
+            preview: false,
+        };
+        match generate_project(&options) {
+            GenerateOutcome::Error {
+                provider,
+                diagnostics,
+            } => {
+                assert_eq!(provider, Some(ProviderId::Gcp));
+                assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+                assert!(
+                    diagnostics
+                        .iter()
+                        .all(|diagnostic| diagnostic.stage == DiagnosticStage::Spec
+                            && diagnostic.severity == DiagnosticSeverity::Error),
+                    "{diagnostics:?}"
+                );
+                let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+                assert!(messages.contains(&"compute.0.name: must not be empty"));
+                assert!(
+                    messages.contains(&"compute.0.ports.0.container: must be between 1 and 65535")
+                );
+                assert!(
+                    messages
+                        .contains(&"network.vpcCidr: must be a valid IPv4 CIDR, e.g. 10.0.0.0/16")
+                );
+            }
+            GenerateOutcome::Success { .. } => panic!("expected validation error"),
+        }
+        assert!(!out_dir.exists(), "validation error must not write files");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spec_validation_error_uses_cli_provider_override_when_known() {
+        let dir = temp_dir("spec-validation-provider");
+        let spec_path = dir.join("invalid.json");
+        fs::write(
+            &spec_path,
+            r#"{"meta":{"name":"demo","provider":"gcp"},"compute":[{"name":"","source":"compose","kind":"web"}]}"#,
+        )
+        .unwrap();
+        let options = GenerateOptions {
+            compose_path: None,
+            spec_path: Some(spec_path.to_str().unwrap()),
+            provider: Some(ProviderId::Aws),
+            budget: None,
+            project_name: None,
+            out_dir: "unused",
+            interview: false,
+            preview: true,
+        };
+        match generate_project(&options) {
+            GenerateOutcome::Error {
+                provider,
+                diagnostics,
+            } => {
+                assert_eq!(provider, Some(ProviderId::Aws));
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0].stage, DiagnosticStage::Spec);
+                assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+                assert_eq!(diagnostics[0].message, "compute.0.name: must not be empty");
+            }
+            GenerateOutcome::Success { .. } => panic!("expected validation error"),
         }
         let _ = fs::remove_dir_all(&dir);
     }

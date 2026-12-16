@@ -121,6 +121,27 @@ describe("generateProject", async () => {
     expect(readFileSync(join(out, "compute.tf"), "utf8")).toContain(marker);
   });
 
+  it.each([
+    ["gcp", "us-central1"],
+    ["azure", "eastus"],
+  ] as const)(
+    "non-interactive %s generation applies the provider default region",
+    async (provider, region) => {
+      const out = mkdtempSync(join(tmpdir(), `dd-gen-region-${provider}-`));
+      const result = await generateProject({
+        composePath: WEB_DB_REDIS,
+        provider,
+        outDir: out,
+        interview: false,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const variables = readFileSync(join(out, "variables.tf"), "utf8");
+      expect(variables).toContain(`default = "${region}"`);
+      expect(variables).not.toContain("us-east-1");
+    },
+  );
+
   it("fails cleanly when the compose file is missing", async () => {
     const result = await generateProject({
       composePath: join(FIXTURES, "does-not-exist.yaml"),

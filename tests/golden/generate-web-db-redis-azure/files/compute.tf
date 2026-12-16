@@ -12,7 +12,7 @@ resource "azurerm_container_app" "api" {
       name   = "api"
       image  = "ghcr.io/acme/api:2.1.0"
       cpu    = 0.5
-      memory = "512Mi"
+      memory = "1024Mi"
       env {
         name  = "LOG_LEVEL"
         value = "info"

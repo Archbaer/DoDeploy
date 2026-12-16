@@ -67,6 +67,14 @@ resource "google_cloud_run_v2_job" "worker" {
         image = "ghcr.io/example/api:1.0"
         args  = ["node", "worker.js"]
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 
@@ -82,6 +90,14 @@ resource "google_cloud_run_v2_job" "scheduler" {
       containers {
         image = "ghcr.io/example/api:1.0"
         args  = ["node", "schedule.js"]
+      }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
       }
     }
   }
@@ -127,6 +143,14 @@ resource "google_cloud_run_v2_job" "metrics" {
       containers {
         image = "prom/prometheus:v2.53"
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 
@@ -171,6 +195,14 @@ resource "google_cloud_run_v2_job" "reports" {
       containers {
         image = "ghcr.io/example/reports:1.0"
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 
@@ -185,6 +217,14 @@ resource "google_cloud_run_v2_job" "blob" {
     template {
       containers {
         image = "minio/minio:RELEASE.2024-07-16T23-46-41Z"
+      }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
       }
     }
   }

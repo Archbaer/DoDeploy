@@ -366,6 +366,199 @@ pub struct ProjectIR {
     pub network: NetworkIR,
 }
 
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// Semantic validation for a `ProjectIR` (for example a spec supplied via the
+/// CLI/MCP API). Returns one `path: message` entry per problem; an empty vector
+/// means the IR is valid.
+pub fn validate_ir(ir: &ProjectIR) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut seen_names: IndexMap<String, String> = IndexMap::new();
+
+    if ir.meta.name.is_empty() {
+        errors.push("meta.name: must not be empty".to_string());
+    }
+    if ir.meta.region.is_empty() {
+        errors.push("meta.region: must not be empty".to_string());
+    }
+
+    for (index, unit) in ir.compute.iter().enumerate() {
+        let base = format!("compute.{index}");
+        if unit.name.is_empty() {
+            errors.push(format!("{base}.name: must not be empty"));
+        }
+        record_name(
+            &mut seen_names,
+            &unit.name,
+            &format!("{base}.name"),
+            &mut errors,
+        );
+        if matches!(unit.source, Source::Mixed) {
+            errors.push(format!("{base}.source: must be compose or interview"));
+        }
+        if let Some(image) = &unit.image
+            && image.is_empty()
+        {
+            errors.push(format!("{base}.image: must not be empty"));
+        }
+        if let Some(context) = &unit.build_context
+            && context.is_empty()
+        {
+            errors.push(format!("{base}.buildContext: must not be empty"));
+        }
+        for (port_index, port) in unit.ports.iter().enumerate() {
+            let port_base = format!("{base}.ports.{port_index}");
+            if !(1..=65535).contains(&port.container) {
+                errors.push(format!(
+                    "{port_base}.container: must be between 1 and 65535"
+                ));
+            }
+            if let Some(host) = port.host
+                && !(1..=65535).contains(&host)
+            {
+                errors.push(format!("{port_base}.host: must be between 1 and 65535"));
+            }
+        }
+        if let Some(cpu) = unit.cpu
+            && (!cpu.is_finite() || cpu <= 0.0)
+        {
+            errors.push(format!(
+                "{base}.cpu: must be a finite number greater than 0"
+            ));
+        }
+        if let Some(memory) = unit.memory_mb {
+            if memory == 0 {
+                errors.push(format!("{base}.memoryMb: must be greater than 0"));
+            } else if memory > MAX_SAFE_INTEGER {
+                errors.push(format!("{base}.memoryMb: must be <= {MAX_SAFE_INTEGER}"));
+            }
+        }
+        if let Some(healthcheck) = &unit.healthcheck {
+            let health_base = format!("{base}.healthcheck");
+            if healthcheck.command.is_empty() {
+                errors.push(format!("{health_base}.command: must not be empty"));
+            }
+            if healthcheck.interval_seconds == 0 {
+                errors.push(format!(
+                    "{health_base}.intervalSeconds: must be greater than 0"
+                ));
+            }
+            if healthcheck.timeout_seconds == 0 {
+                errors.push(format!(
+                    "{health_base}.timeoutSeconds: must be greater than 0"
+                ));
+            }
+            if healthcheck.retries == 0 {
+                errors.push(format!("{health_base}.retries: must be at least 1"));
+            }
+        }
+    }
+
+    for (index, datastore) in ir.datastores.iter().enumerate() {
+        let base = format!("datastores.{index}");
+        if datastore.name.is_empty() {
+            errors.push(format!("{base}.name: must not be empty"));
+        }
+        record_name(
+            &mut seen_names,
+            &datastore.name,
+            &format!("{base}.name"),
+            &mut errors,
+        );
+    }
+
+    for (index, node) in ir.storage.iter().enumerate() {
+        let base = format!("storage.{index}");
+        if node.name.is_empty() {
+            errors.push(format!("{base}.name: must not be empty"));
+        }
+        record_name(
+            &mut seen_names,
+            &node.name,
+            &format!("{base}.name"),
+            &mut errors,
+        );
+        if let Some(size) = node.size_gb {
+            if size == 0 {
+                errors.push(format!("{base}.sizeGb: must be greater than 0"));
+            } else if size > MAX_SAFE_INTEGER {
+                errors.push(format!("{base}.sizeGb: must be <= {MAX_SAFE_INTEGER}"));
+            }
+        }
+    }
+
+    if !is_valid_ipv4_cidr(&ir.network.vpc_cidr) {
+        errors.push("network.vpcCidr: must be a valid IPv4 CIDR, e.g. 10.0.0.0/16".to_string());
+    }
+    if !(1..=6).contains(&ir.network.availability_zones) {
+        errors.push("network.availabilityZones: must be between 1 and 6".to_string());
+    }
+    for (index, rule) in ir.network.security_group_rules.iter().enumerate() {
+        let base = format!("network.securityGroupRules.{index}");
+        if rule.from.is_empty() {
+            errors.push(format!("{base}.from: must not be empty"));
+        }
+        if rule.to.is_empty() {
+            errors.push(format!("{base}.to: must not be empty"));
+        }
+        if !(1..=65535).contains(&rule.port) {
+            errors.push(format!("{base}.port: must be between 1 and 65535"));
+        }
+    }
+
+    errors
+}
+
+fn record_name(
+    seen: &mut IndexMap<String, String>,
+    name: &str,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    if name.is_empty() {
+        return;
+    }
+    if seen.contains_key(name) {
+        errors.push(format!("{path}: duplicate name \"{name}\""));
+    } else {
+        seen.insert(name.to_string(), path.to_string());
+    }
+}
+
+fn is_valid_ipv4_cidr(raw: &str) -> bool {
+    let Some((address, prefix)) = raw.split_once('/') else {
+        return false;
+    };
+    if prefix.is_empty() || prefix.len() > 2 || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if prefix.len() > 1 && prefix.starts_with('0') {
+        return false;
+    }
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
+    }
+    let octets: Vec<&str> = address.split('.').collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    octets.iter().all(|octet| {
+        if octet.is_empty() || octet.len() > 3 || !octet.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        if octet.len() > 1 && octet.starts_with('0') {
+            return false;
+        }
+        octet
+            .parse::<u16>()
+            .map(|value| value <= 255)
+            .unwrap_or(false)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
@@ -443,5 +636,193 @@ mod tests {
         assert_eq!(ir.meta.provider, ProviderId::Gcp);
         assert_eq!(ir.meta.budget, Budget::Cheapest);
         assert_eq!(ir.meta.source, Source::Interview);
+    }
+
+    fn sample_unit(name: &str) -> ComputeUnit {
+        ComputeUnit {
+            name: name.to_string(),
+            source: Source::Compose,
+            kind: ComputeKind::Web,
+            target: None,
+            image: Some("nginx:1.27".to_string()),
+            build_context: None,
+            ports: vec![Port {
+                container: 80,
+                host: Some(8080),
+                protocol: Protocol::Tcp,
+                public: true,
+            }],
+            cpu: Some(0.5),
+            memory_mb: Some(512),
+            env: IndexMap::new(),
+            secrets: Vec::new(),
+            command: None,
+            entrypoint: None,
+            healthcheck: Some(Healthcheck {
+                command: vec!["CMD".to_string(), "true".to_string()],
+                interval_seconds: 30,
+                timeout_seconds: 5,
+                retries: 3,
+            }),
+            depends_on: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validate_ir_accepts_a_valid_project() {
+        let mut ir: ProjectIR = serde_json::from_str(r#"{"meta":{"name":"demo"}}"#).unwrap();
+        ir.compute.push(sample_unit("web"));
+        ir.datastores.push(Datastore {
+            name: "db".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: Some("16".to_string()),
+            detected: true,
+        });
+        ir.storage.push(StorageNode {
+            name: "uploads".to_string(),
+            kind: StorageKind::SharedVolume,
+            source: Source::Compose,
+            shared_by: vec!["web".to_string()],
+            size_gb: Some(5),
+        });
+        ir.network.security_group_rules.push(SecurityGroupRule {
+            from: "web".to_string(),
+            to: "db".to_string(),
+            port: 5432,
+        });
+        assert!(validate_ir(&ir).is_empty(), "{:?}", validate_ir(&ir));
+    }
+
+    #[test]
+    fn validate_ir_reports_empty_names_and_field_bounds() {
+        let mut ir: ProjectIR = serde_json::from_str(r#"{"meta":{"name":"demo"}}"#).unwrap();
+        ir.meta.name.clear();
+        ir.meta.region.clear();
+        let mut unit = sample_unit("");
+        unit.source = Source::Mixed;
+        unit.image = Some(String::new());
+        unit.build_context = Some(String::new());
+        unit.ports[0].container = 0;
+        unit.ports[0].host = Some(0);
+        unit.cpu = Some(f64::INFINITY);
+        unit.memory_mb = Some(0);
+        let healthcheck = unit.healthcheck.as_mut().unwrap();
+        healthcheck.command.clear();
+        healthcheck.interval_seconds = 0;
+        healthcheck.timeout_seconds = 0;
+        healthcheck.retries = 0;
+        ir.compute.push(unit);
+        ir.datastores.push(Datastore {
+            name: String::new(),
+            engine: DatastoreEngine::Redis,
+            version: None,
+            detected: true,
+        });
+        ir.storage.push(StorageNode {
+            name: String::new(),
+            kind: StorageKind::SharedVolume,
+            source: Source::Compose,
+            shared_by: Vec::new(),
+            size_gb: Some(0),
+        });
+        ir.network.vpc_cidr = "999.0.0.0/16".to_string();
+        ir.network.availability_zones = 7;
+        ir.network.security_group_rules.push(SecurityGroupRule {
+            from: String::new(),
+            to: String::new(),
+            port: 0,
+        });
+
+        let errors = validate_ir(&ir);
+        for expected in [
+            "meta.name: must not be empty",
+            "meta.region: must not be empty",
+            "compute.0.name: must not be empty",
+            "compute.0.source: must be compose or interview",
+            "compute.0.image: must not be empty",
+            "compute.0.buildContext: must not be empty",
+            "compute.0.ports.0.container: must be between 1 and 65535",
+            "compute.0.ports.0.host: must be between 1 and 65535",
+            "compute.0.memoryMb: must be greater than 0",
+            "compute.0.healthcheck.command: must not be empty",
+            "compute.0.healthcheck.intervalSeconds: must be greater than 0",
+            "compute.0.healthcheck.timeoutSeconds: must be greater than 0",
+            "compute.0.healthcheck.retries: must be at least 1",
+            "datastores.0.name: must not be empty",
+            "storage.0.name: must not be empty",
+            "storage.0.sizeGb: must be greater than 0",
+            "network.vpcCidr: must be a valid IPv4 CIDR, e.g. 10.0.0.0/16",
+            "network.availabilityZones: must be between 1 and 6",
+            "network.securityGroupRules.0.from: must not be empty",
+            "network.securityGroupRules.0.to: must not be empty",
+            "network.securityGroupRules.0.port: must be between 1 and 65535",
+        ] {
+            assert!(
+                errors.contains(&expected.to_string()),
+                "missing {expected:?} in {errors:?}"
+            );
+        }
+        assert!(
+            errors.contains(&"compute.0.cpu: must be a finite number greater than 0".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_ir_rejects_non_finite_cpu_memory_and_duplicate_names() {
+        let mut ir: ProjectIR = serde_json::from_str(r#"{"meta":{"name":"demo"}}"#).unwrap();
+        let mut first = sample_unit("api");
+        first.cpu = Some(f64::NAN);
+        first.memory_mb = Some(9_007_199_254_740_992);
+        let second = sample_unit("api");
+        ir.compute.push(first);
+        ir.compute.push(second);
+        ir.datastores.push(Datastore {
+            name: "api".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: None,
+            detected: true,
+        });
+        ir.storage.push(StorageNode {
+            name: "api".to_string(),
+            kind: StorageKind::SharedVolume,
+            source: Source::Compose,
+            shared_by: Vec::new(),
+            size_gb: None,
+        });
+
+        let errors = validate_ir(&ir);
+        assert!(
+            errors.contains(&"compute.0.cpu: must be a finite number greater than 0".to_string())
+        );
+        assert!(errors.contains(&"compute.0.memoryMb: must be <= 9007199254740991".to_string()));
+        assert!(errors.contains(&"compute.1.name: duplicate name \"api\"".to_string()));
+        assert!(errors.contains(&"datastores.0.name: duplicate name \"api\"".to_string()));
+        assert!(errors.contains(&"storage.0.name: duplicate name \"api\"".to_string()));
+    }
+
+    #[test]
+    fn cidr_validation_matches_ipv4_rules() {
+        for valid in [
+            "10.0.0.0/16",
+            "0.0.0.0/0",
+            "192.168.1.1/32",
+            "255.255.255.255/24",
+        ] {
+            assert!(is_valid_ipv4_cidr(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "10.0.0.0",
+            "10.0.0.0/33",
+            "10.0.0.0/-1",
+            "999.0.0.0/16",
+            "10.0.0/16",
+            "10.0.0.0.0/16",
+            "010.0.0.0/16",
+            "10.0.0.0/08",
+            "a.b.c.d/16",
+        ] {
+            assert!(!is_valid_ipv4_cidr(invalid), "{invalid}");
+        }
     }
 }

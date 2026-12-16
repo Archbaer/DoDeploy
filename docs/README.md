@@ -2,7 +2,7 @@
 
 DoDeploy turns Compose files, an interactive interview, or a ProjectIR JSON spec into editable Terraform for AWS, GCP, and Azure. It runs locally and never provisions resources.
 
-Current state: the TypeScript CLI (`@archbaer/dodeploy` 0.3.2) is the shipped npm release and parity oracle. The Rust CLI in `rust/` reaches parity for non-interview commands, passes all 78 shared golden cases, and adds capability/spec/preview, NDJSON interview, and an MCP server; it is not yet cut over for releases.
+Current state: the Rust CLI in `rust/` is the primary implementation; it passes all 78 shared golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. TypeScript (`src/`, `@archbaer/dodeploy` 0.3.2) remains the parity oracle and npm-published path; Rust release cutover is pending.
 
 ## Start here
 
@@ -40,4 +40,4 @@ flowchart LR
 - Analysis and generation call no cloud APIs. `terraform init/plan/apply` are separate, user-run steps.
 - Rust-only surfaces: `capabilities`, `generate --spec`, `--preview`, `--protocol ndjson`, `mcp`.
 - Generated output is a starter. Review every `TODO(dodeploy)` item and Terraform plan before applying.
-- 78 golden cases (`tests/golden/cases.json`) compare exact TS and Rust stdout, stderr, exit code, and files; Rust has 56 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.
+- 78 golden cases (`tests/golden/cases.json`) compare exact TS and Rust stdout, stderr, exit code, and files; Rust has 111 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.
