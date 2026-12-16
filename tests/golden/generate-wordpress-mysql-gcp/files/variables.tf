@@ -7,7 +7,7 @@ variable "project_name" {
 
 variable "region" {
   type    = string
-  default = "us-east-1"
+  default = "us-central1"
 }
 
 variable "vpc_cidr" {

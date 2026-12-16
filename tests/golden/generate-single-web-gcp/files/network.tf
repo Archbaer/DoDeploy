@@ -6,14 +6,14 @@ resource "google_project_service" "apis" {
 }
 
 resource "google_compute_network" "main" {
-  name                    = var.project_name
+  name                    = "l1-web"
   auto_create_subnetworks = false
 
   depends_on = [google_project_service.apis["compute.googleapis.com"]]
 }
 
 resource "google_compute_subnetwork" "main" {
-  name          = "${var.project_name}-subnet"
+  name          = "l1-web-subnet"
   ip_cidr_range = var.vpc_cidr
   region        = var.region
   network       = google_compute_network.main.id

@@ -38,6 +38,14 @@ resource "google_cloud_run_v2_job" "worker" {
         image = "ghcr.io/example/app:2.0"
         args  = ["node", "worker.js"]
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 

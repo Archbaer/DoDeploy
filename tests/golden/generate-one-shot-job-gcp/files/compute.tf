@@ -9,6 +9,14 @@ resource "google_cloud_run_v2_job" "migrate" {
         image = "busybox:1.36"
         args  = ["sh", "-c", "echo migrate"]
       }
+
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.main.name
+          subnetwork = google_compute_subnetwork.main.name
+        }
+      }
     }
   }
 
