@@ -1,6 +1,6 @@
 # Agent guide
 
-DoDeploy's agent surface is in the Rust CLI (`rust/`). It is deterministic, local-only, and needs no TTY for automation. While the rewrite is in its parity phase and not yet cut over, build it from source (`cd rust && cargo build --release --locked`) and run `rust/target/release/dodeploy`. The npm-published TypeScript CLI does not expose these flags/commands.
+DoDeploy's agent surface is in the Rust CLI (`rust/`), the primary implementation. It is deterministic, local-only, and needs no TTY for automation. Build it from source (`cd rust && cargo build --release --locked`) and run `rust/target/release/dodeploy`; TypeScript remains the parity oracle and does not expose these flags/commands.
 
 Surfaces:
 
@@ -220,7 +220,7 @@ The run finishes with a result event (schema identical to the CLI envelope, with
 rust/target/release/dodeploy mcp
 ```
 
-Synchronous stdio server, one newline-delimited JSON-RPC 2.0 message per line in and out. Notifications receive no response. Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`. Default protocol version is `2024-11-05`; `initialize` echoes a requested `protocolVersion` and advertises `capabilities: {tools: {}, resources: {}}`, `serverInfo: {name: "dodeploy", version: "0.3.2"}`.
+Synchronous stdio server, one newline-delimited JSON-RPC 2.0 message per line in and out. Notifications receive no response. Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`. Supported protocol version is `2024-11-05`; `initialize` returns the requested version when supported, otherwise returns `2024-11-05`, rejects non-string `protocolVersion` with JSON-RPC `-32602`, and advertises `capabilities: {tools: {}, resources: {}}`, `serverInfo: {name: "dodeploy", version: "0.3.2"}`.
 
 Initialize request:
 
@@ -254,7 +254,7 @@ Follow with the notification (no response):
 | --- | --- | --- |
 | `dodeploy_capabilities` | none | Text containing the capability manifest JSON. |
 | `dodeploy_analyze` | `path` (required string), `provider` (`aws`\|`gcp`\|`azure`, default `aws`) | Text containing `analyze` envelope JSON. |
-| `dodeploy_generate` | `path` or `spec` (exactly one), optional `provider`, `budget`, `name`, `out`, `preview` (bool) | Text containing `generate` envelope JSON. Previews by default; writes only when `out` is supplied unless `preview: true`. `name` is accepted by the schema but unused because MCP never runs an interview. |
+| `dodeploy_generate` | `path` or `spec` (exactly one), optional `provider`, `budget`, `out`, `preview` (bool) | Text containing `generate` envelope JSON. Previews by default; writes only when non-empty `out` is supplied unless `preview: true`. Empty/whitespace `out` is rejected. |
 | `dodeploy_doctor` | optional `path` | Text containing `doctor` envelope JSON with `checks`. Critical failure returns `isError: true` with the envelope text. |
 
 Call `dodeploy_capabilities`:
@@ -328,4 +328,4 @@ Resource list contains only `dodeploy://capabilities` (`name: "capabilities"`, `
 - Treat generated output as code to review. Do not run `terraform apply` without human approval and a reviewed plan.
 - Never place secret values in a spec's `env` if you plan to share the spec or preview. Secret-named env keys are omitted from generated env blocks and replaced with TODOs, but non-secret env values are inlined into HCL, and preview/JSON results can contain them. Use `secrets` for key names only and wire real values externally.
 - Respect `TODO(dodeploy)` comments, `deferred` entries, and non-error `diagnostics` (warnings/info). A `status: "success"` does not mean every runtime detail is implemented.
-- While in the parity phase, Rust release/cutover is pending; pin to a built commit until release assets are published. See [install.md](install.md).
+- Rust is the primary implementation; TS remains the parity oracle. Rust release assets/tap publication are still pending; see [install.md](install.md).

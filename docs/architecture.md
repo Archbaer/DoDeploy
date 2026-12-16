@@ -1,6 +1,6 @@
 # Architecture
 
-DoDeploy is a local CLI with one normalized ProjectIR and three provider-specific rule/render implementations. The shipped TypeScript implementation in `src/` is the release and parity oracle; the Rust rewrite in `rust/` mirrors it and adds agent-facing surfaces. There is no server, database, cloud SDK, or background runtime.
+DoDeploy is a local CLI with one normalized ProjectIR and three provider-specific rule/render implementations. The Rust implementation in `rust/` is primary; the TypeScript implementation in `src/` remains the parity oracle and npm-published path during transition. There is no server, database, cloud SDK, or background runtime.
 
 ## Component flow
 
@@ -36,7 +36,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 
 ## Module layout
 
-| Concern | TypeScript (shipped oracle) | Rust (parity phase) |
+| Concern | TypeScript (parity oracle) | Rust (primary) |
 | --- | --- | --- |
 | CLI entry / dispatch | `src/bin.ts`, `src/cli.ts` | `rust/src/main.rs` |
 | Result envelope / diagnostics | `src/cli-result.ts`, `src/ir/result.ts` | `rust/src/result.rs` |
@@ -101,11 +101,11 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 
 ## TypeScript oracle and parity
 
-The TypeScript CLI is still present in `src/` and is the current npm release. Its frozen `--json` outputs and generated Terraform files form `tests/golden/cases.json` (78 cases); both TS and Rust runners compare stdout, stderr, exit code, and output trees byte-for-byte (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked`, release build, and the Rust golden runner. The Rust suite has 56 tests.
+The TypeScript CLI is still present in `src/` as the parity oracle. Its `--json` outputs and generated Terraform files form `tests/golden/cases.json` (78 cases); both TS and Rust runners compare stdout, stderr, exit code, and output trees byte-for-byte (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked`, release build, and the Rust golden runner. The Rust suite has 111 tests.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 
-Cutover is pending: Rust release assets/workflow and Homebrew template exist but the TypeScript npm release remains the shipped path, with macOS signing/notarization and tap publication as open release caveats. See [ci.md](ci.md) and [install.md](install.md).
+Rust release assets/workflow and Homebrew template exist; TS npm remains the published path while Rust release cutover is pending, with macOS signing/notarization and tap publication as open release caveats. See [ci.md](ci.md) and [install.md](install.md).
 
 ## Local-only boundary
 

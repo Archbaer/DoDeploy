@@ -1,6 +1,6 @@
 # Local development
 
-Both CLIs live in this repository: the shipped TypeScript implementation in `src/` and the Rust parity implementation in `rust/`. Keep the TS implementation as the oracle while the rewrite is in its parity phase; release cutover is pending.
+Both CLIs live in this repository: the primary Rust implementation in `rust/` and the TypeScript parity oracle in `src/`. Keep TS as the oracle while fixing shared behavior; Rust release cutover is pending.
 
 ## Prerequisites
 
@@ -51,7 +51,7 @@ A `lefthook.yml` pre-commit hook runs `npx biome ci .` and `npx tsc --noEmit` wh
 cd rust
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked            # currently 56 tests
+cargo test --locked            # currently 111 tests
 cargo build --release --locked
 cargo deny check advisories bans sources licenses   # if cargo-deny is installed
 ```
@@ -96,7 +96,7 @@ The script measures `--version` startup and small-fixture `generate` (temp outpu
 
 | Path | Role |
 | --- | --- |
-| `src/` | TypeScript CLI/renderers/interview (shipped oracle). |
+| `src/` | TypeScript CLI/renderers/interview (parity oracle). |
 | `rust/src/` | Rust rewrite, including capabilities/NDJSON/MCP; `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/deny.toml`. |
 | `tests/` | Vitest suites, Compose fixtures, golden corpus, Terraform helpers/scenarios. |
 | `scripts/` | `golden-parity.mjs`, `bench.mjs`, exact-version and engines guards, AI CLI eval/bench helpers. |

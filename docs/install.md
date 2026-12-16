@@ -4,15 +4,15 @@ Two implementations are present during the rewrite:
 
 | Path | Status | Install |
 | --- | --- | --- |
-| TypeScript `@archbaer/dodeploy` 0.3.2 | Shipped; npm-published; parity oracle | `npx` or npm install |
-| Rust `rust/` | Parity phase; not cut over | Build from source today |
+| Rust `rust/` | Primary implementation | Build from source today |
+| TypeScript `@archbaer/dodeploy` 0.3.2 | Parity oracle / tests; npm-published | `npx` or npm install |
 | Rust release assets | Workflow/template present; release/cutover pending | `install.sh` / Homebrew after assets exist |
 
 DoDeploy analyzes and generates locally. Node.js, Rust, and Terraform are only required for the parts you run: Terraform is needed to initialize and plan the generated HCL, not to analyze or generate it.
 
-## Current npm CLI (TypeScript)
+## TypeScript oracle CLI (v0.3.2)
 
-Requires Node.js 22.12 or later.
+Requires Node.js 22.12 or later. Retained as the parity oracle while Rust distribution cutover is pending.
 
 ```bash
 npx @archbaer/dodeploy --version
@@ -30,7 +30,7 @@ dodeploy --version
 
 The npm CLI exposes `analyze`, `generate`, and `doctor`. It is published through the repository's existing `.github/workflows/release.yml` workflow on successful CI runs to `main` (npm with provenance, GitHub Packages, and a GitHub Release).
 
-## Rust from source
+## Rust from source (primary)
 
 Requires a stable Rust toolchain (`rustfmt` and `clippy` for checks).
 
@@ -40,7 +40,7 @@ rust/target/release/dodeploy --version
 rust/target/release/dodeploy capabilities --json
 ```
 
-The release binary is `rust/target/release/dodeploy`. Use `rust/target/debug/dodeploy` for a faster debug build. The Rust CLI adds `capabilities`, `--spec`, `--preview`, `--protocol ndjson`, and `mcp`; it is functionally parity-complete for non-interview commands yet not the shipped release.
+The release binary is `rust/target/release/dodeploy`. Use `rust/target/debug/dodeploy` for a faster debug build. The Rust CLI is the primary implementation and adds `capabilities`, `--spec`, `--preview`, `--protocol ndjson`, and `mcp`.
 
 ### Running Terraform on generated output
 
@@ -67,7 +67,7 @@ Generated configurations target Terraform providers `hashicorp/aws ~> 5.0`, `has
 
 Each tarball contains one executable named `dodeploy`. Linux binaries use musl and have no glibc dependency. The GitHub Release also holds `SHA256SUMS`, rendered Homebrew formula `dodeploy.rb`, and artifact provenance attestations. Windows is not a published target.
 
-> **Caveat:** Rust release publication and CLI cutover are pending. The installer and Homebrew commands below resolve the GitHub Release assets; until a release includes those assets they will fail or serve a release without a Rust binary. The current shipped release path remains npm for the TypeScript CLI.
+> **Caveat:** Rust release publication and CLI cutover are pending. The installer and Homebrew commands below resolve the GitHub Release assets; until a release includes those assets they will fail or serve a release without a Rust binary. The TypeScript npm package remains the currently published binary path.
 
 ### POSIX installer (`install.sh`)
 

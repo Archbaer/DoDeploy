@@ -48,16 +48,18 @@ No provider lock/hashes are generated; Terraform initializes against the provide
 | Cargo deny | `rust/deny.toml`: deny yanked advisories, deny unknown registries/git sources, allow-list licenses, warn multiple crate versions; CI runs `cargo deny check advisories bans sources licenses`. |
 | OSV scan | CI `scan` job runs OSV scanner v2.6.0 on `package-lock.json`, `rust/Cargo.lock`, and recursive `./`. |
 | Dependency updates | No automated dependency bot (Dependabot removed); updates are manual, pinned, and reviewed together with lockfile diffs. |
+| Database hint redaction | Missing-database recommendations detect connection URL schemes and redact userinfo/query/fragment before emitting rationale (`scheme://***@host/path`). |
+| MCP spec temp file | MCP temp specs use `tempfile` (`0600` on Unix) with RAII cleanup and UTF-8 path validation; temp files are removed on normal/error/drop paths. |
 | CI quality gates | Biome format/lint, `tsc --noEmit`, Vitest coverage 80% thresholds, build, CLI `--help` smoke, Rust fmt/clippy/tests/release build/golden parity, strict Terraform fmt/init/validate/mock plan. |
 | Read-only default permissions | `ci.yml` sets `permissions: read-all`. `release-rust.yml` grants build jobs minimal permissions plus provenance attestation permissions; only the publish job gets `contents: write`. |
 
 ## Release and installer integrity
 
-### TypeScript npm release (shipped)
+### TypeScript npm release (currently published oracle path)
 
 `.github/workflows/release.yml` runs after successful CI on `main`, re-runs `npm run ci && npm run test:terraform`, publishes to npm with `--provenance --access public` when the version is not already present (secret `NPM_TOKEN`), publishes to GitHub Packages (automatic `github.token`), and creates a GitHub Release tagged `v<package.json version>`. It skips existing versions/releases idempotently.
 
-### Rust release (wired, cutover pending)
+### Rust release (primary target, cutover pending)
 
 `.github/workflows/release-rust.yml`:
 

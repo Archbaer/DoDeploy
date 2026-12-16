@@ -44,7 +44,7 @@ flowchart TD
 - If `--provider`/`--budget` are supplied, those questions are skipped; otherwise they are asked.
 - `region` is always asked; blank keeps the shown default. Defaults adapt to provider when the provider selection changes: AWS `us-east-1`, GCP `us-central1`, Azure `eastus`.
 - Services are collected in a loop (`add-service` defaults to true on the first iteration, false after). At least one service is required; zero services fails with `add at least one service before generation`.
-- Per service: name, role/kind, image intent (`pushed`, `build`, or `unknown`), image URI or build context, public/internal port intent, AWS target selection (if AWS and non-stateful), persistent volume intent. Stateful services get a deferred warning; GCP workers get a warning that they map to Cloud Run jobs. AWS target options are filtered by role/public ports/image and ordered by budget.
+- Per service: name, role/kind, image intent (`pushed`, `build`, or `unknown`), image URI or build context (trimmed; blank means deferred), public/internal port intent, AWS target selection (if AWS and non-stateful), persistent volume intent. Names must be unique after tf_name sanitization across services, datastores, and storage. Stateful services get a deferred warning; GCP workers get a warning that they map to Cloud Run jobs. AWS target options are filtered by role/public ports/image and ordered by budget; declining `public-ports` downgrades App Runner targets to Fargate with an info diagnostic.
 - Datastores are collected in a loop. Managed datastores become IR nodes with `detected: false`; external/declined ones add an info diagnostic and no resource; managed MongoDB adds a warning and is not added because current renderers do not support it.
 - Dependencies are comma-separated names from already-collected services/datastores; unknown names are omitted with a warning. Known names drive derived security-group rules.
 - Storage defaults: no object storage unless the user says yes; `static-assets` and `uploads` can be chosen separately or as `both` (two nodes).
@@ -56,7 +56,7 @@ flowchart TD
 - `budget` is asked unless supplied. `region` is asked.
 - If Compose produced no compute units (for example only datastore services), `workload` selects containers vs VMs, `service-names` adds comma-separated names, and `service-type` sets one role (VMs force `stateful`).
 - Missing AWS targets are asked with `service-target`. Stateful units get a deferred warning; GCP workers get a warning that they map to Cloud Run jobs (finite execution, not a continuously running worker).
-- Detected public ports trigger `public-ports`; declining makes all ports non-public.
+- Detected public ports trigger `public-ports`; declining makes all ports non-public and downgrades App Runner targets to Fargate.
 - Missing datastores trigger `need-database` and `database-engine` (single datastore named after the engine). Existing detected datastores trigger `manage-datastore` per item; declining removes it and records an info diagnostic.
 - Shared/local volumes trigger `keep-volumes`; declining removes them with info diagnostics.
 - Empty storage triggers `storage-assets` and `storage-kind`.
@@ -102,7 +102,7 @@ IDs are exact strings emitted on the wire.
 | `service-name` | text | Greenfield per service | Unique non-blank name across services/datastores; duplicate is prompted again. |
 | `service-kind` | select | Greenfield per service | `web`, `worker`, `cron`, `stateful`. |
 | `service-image-kind` | select | Greenfield per service | `pushed`, `build` (deferred push), `unknown` (deferred image selection). |
-| `service-image-value` | text | After image kind, unless `unknown` | Image URI for `pushed`; build context for `build`; blank marks deferred. |
+| `service-image-value` | text | After image kind, unless `unknown` | Image URI for `pushed`; build context for `build`; blank/whitespace marks deferred (trimmed). |
 | `service-public` | confirm | Web service | Expose publicly (adds public port / potential ALB/App Runner); default true. |
 | `service-port` | text | Public web service | Port 1–65535; same value used for host and container. |
 | `service-internal-port` | text | Private web service | Optional internal TCP port; invalid non-blank is omitted with warning. |
@@ -115,7 +115,7 @@ IDs are exact strings emitted on the wire.
 | `datastore-version` | text | Greenfield datastore | Optional version; blank uses provider default. |
 | `datastore-managed` | confirm | Greenfield datastore | Managed cloud resource? No emits external info diagnostic; managed MongoDB warns and is not added. |
 | `service-dependencies` | text | Greenfield after datastores | Comma-separated names used by service; unknown names omitted with warning. |
-| `public-ports` | confirm | Interview when any public port exists | Expose via load balancer/public ingress; declining makes all ports internal. |
+| `public-ports` | confirm | Interview when any public port exists | Expose via load balancer/public ingress; declining makes all ports internal and downgrades App Runner targets to Fargate. |
 | `need-database` | confirm | Compose-adaptive with no datastores | Add one datastore node. |
 | `database-engine` | select | After `need-database` yes | Engine for added datastore (named after engine). |
 | `manage-datastore` | confirm | Compose-adaptive with detected datastores | Keep/provision managed resource for each detected datastore; declining removes it. |

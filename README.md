@@ -73,9 +73,9 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 
 | Area | State | Notes |
 | --- | --- | --- |
-| TypeScript CLI (`@archbaer/dodeploy` 0.3.2) | Shipped | Currently npm-published. Commands: `analyze`, `generate`, `doctor`; Clack TTY interview; HCL renderers. Still present as the parity oracle. |
-| Rust CLI (`rust/`) | Parity phase, not cut over | Commands: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`. Functionally parity-complete for non-interview commands; adds spec/preview, capability manifest, NDJSON interview, MCP. 78 shared golden cases pass against TS and Rust; 56 Rust tests. |
-| Rust distribution | Pending release | `release-rust.yml`, `install.sh`, and Homebrew formula template exist. TypeScript npm release remains the shipped path until Rust is published and cut over. macOS signing/notarization is not wired; Homebrew tap updates require `HOMEBREW_TAP_TOKEN` (otherwise the formula stays a release asset). |
+| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 shared golden cases pass against TS and Rust; 111 Rust tests. |
+| TypeScript CLI (`@archbaer/dodeploy` 0.3.2) | Parity oracle / tests | Retained as the reference implementation and parity oracle; npm package remains 0.3.2. TS and Rust are fixed together where golden parity requires. |
+| Rust distribution | Wired; release pending | `release-rust.yml`, `install.sh`, and Homebrew formula template exist; Rust is the primary release target. Older TS npm release workflow remains until Rust assets are published. macOS signing/notarization is not wired; Homebrew tap updates require `HOMEBREW_TAP_TOKEN` (otherwise the formula stays a release asset). |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
 
@@ -83,20 +83,7 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 
 ## Quick start
 
-### Current npm CLI (TypeScript, v0.3.2)
-
-Requires Node.js 22.12 or later.
-
-```bash
-npx @archbaer/dodeploy doctor docker-compose.yaml
-npx @archbaer/dodeploy analyze docker-compose.yaml --provider aws
-npx @archbaer/dodeploy generate docker-compose.yaml --provider aws --no-interview
-cd dodeploy-infra && terraform init && terraform plan
-```
-
-`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview: `npx @archbaer/dodeploy generate`. The published TypeScript CLI does not expose `capabilities`, `--spec`, `--preview`, `--protocol`, or `mcp`.
-
-### Rust from source (parity phase)
+### Rust CLI (primary implementation)
 
 Requires a stable Rust toolchain.
 
@@ -106,6 +93,19 @@ rust/target/release/dodeploy capabilities --json
 rust/target/release/dodeploy analyze docker-compose.yaml --provider aws --json
 rust/target/release/dodeploy generate docker-compose.yaml --provider aws --budget balanced --no-interview
 ```
+
+### TypeScript oracle CLI (v0.3.2)
+
+Requires Node.js 22.12 or later. The TS CLI remains the parity oracle while Rust distribution cutover is pending.
+
+```bash
+npx @archbaer/dodeploy doctor docker-compose.yaml
+npx @archbaer/dodeploy analyze docker-compose.yaml --provider aws
+npx @archbaer/dodeploy generate docker-compose.yaml --provider aws --no-interview
+cd dodeploy-infra && terraform init && terraform plan
+```
+
+`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview: `npx @archbaer/dodeploy generate`. The published TypeScript CLI does not expose `capabilities`, `--spec`, `--preview`, `--protocol`, or `mcp`.
 
 ### Rust release installer and Homebrew (pending release/cutover)
 
