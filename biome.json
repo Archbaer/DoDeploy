@@ -6,14 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": [
-      "**",
-      "!docs/**",
-      "!tests/compose/fixtures/**",
-      "!**/*.md",
-      "!**/*.yaml",
-      "!**/*.yml"
-    ]
+    "includes": ["**", "!docs", "!tests/compose/fixtures", "!**/*.md", "!**/*.yaml", "!**/*.yml"]
   },
   "formatter": {
     "enabled": true,

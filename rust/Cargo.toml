@@ -1,6 +1,6 @@
 [package]
 name = "dodeploy"
-version = "0.3.2"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 

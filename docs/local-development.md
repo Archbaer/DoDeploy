@@ -1,6 +1,6 @@
 # Local development
 
-Both CLIs live in this repository: the primary Rust implementation in `rust/` and the TypeScript parity oracle in `src/`. Keep TS as the oracle while fixing shared behavior; Rust release cutover is pending.
+Both CLIs live in this repository: the primary Rust implementation in `rust/` and the TypeScript parity oracle in `src/`. Keep TS as the oracle while fixing shared behavior; Rust is the 1.0.0 release distribution.
 
 ## Prerequisites
 
@@ -100,8 +100,8 @@ The script measures `--version` startup and small-fixture `generate` (temp outpu
 | `rust/src/` | Rust rewrite, including capabilities/NDJSON/MCP; `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/deny.toml`. |
 | `tests/` | Vitest suites, Compose fixtures, golden corpus, Terraform helpers/scenarios. |
 | `scripts/` | `golden-parity.mjs`, `bench.mjs`, exact-version and engines guards, AI CLI eval/bench helpers. |
-| `packaging/`, `install.sh` | Rust release installer, Homebrew template, formula renderer (release/cutover pending). |
-| `.github/workflows/` | `ci.yml`, `release.yml` (TS npm), `release-rust.yml` (Rust assets). |
+| `packaging/`, `install.sh` | Rust release installer, Homebrew template, npm wrapper entrypoint, formula renderer. |
+| `.github/workflows/` | `ci.yml`, `release-rust.yml` (Rust release, npm wrapper, Homebrew formula). |
 | `docs/` | Documentation (this directory). |
 
 ## Style and change discipline
@@ -110,4 +110,4 @@ The script measures `--version` startup and small-fixture `generate` (temp outpu
 - npm dependency versions are exact; changing one requires updating `package-lock.json` and passing `check:versions`/`check:engines`.
 - If output JSON or generated HCL changes intentionally, update goldens only via the TS runner after reviewing exact diffs, and keep Rust parity passing.
 - Keep changes local-only: no cloud SDK/HTTP calls, no auto-provisioning, and no secrets in generated env blocks or fixtures beyond synthetic test sentinels.
-- Do not edit `docs/rust-rewrite-plan.md` during feature work; treat release cutover, macOS signing/notarization, and Homebrew tap publication as pending unless repository release state proves otherwise.
+- Do not edit `docs/rust-rewrite-plan.md` during feature work; release cutover is complete for 1.0.0, while macOS signing/notarization and optional Homebrew tap automation remain caveats.

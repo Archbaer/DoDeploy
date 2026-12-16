@@ -1,9 +1,9 @@
 # CLI reference
 
-Two CLIs share the name `dodeploy` and contract version `0.3.2`:
+Two CLIs share the name `dodeploy` and contract version `1.0.0`:
 
 - **Rust (`rust/`, primary):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`.
-- **TypeScript (`src/`, parity oracle; currently published npm CLI):** `analyze`, `generate`, `doctor`.
+- **TypeScript (`src/`, parity oracle; development/test only):** `analyze`, `generate`, `doctor`.
 
 Rust non-interview behavior matches the TypeScript golden corpus (78 cases). Where the two differ, this page marks it. See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
 
@@ -20,7 +20,7 @@ Commands (Rust):
   mcp           Run a synchronous MCP server over stdio (newline-delimited JSON-RPC 2.0)
 ```
 
-No subcommand prints help (TS prints its banner plus help). `--help` exits 0. `--version` prints `dodeploy 0.3.2` in Rust and `0.3.2` in TS.
+No subcommand prints help (TS prints its banner plus help). `--help` exits 0. `--version` prints `dodeploy 1.0.0` in Rust and `1.0.0` in TS.
 
 Rust parse/usage errors exit `1` (not `2`). With `--json` on `analyze`/`generate`/`doctor` (or `capabilities`), malformed usage is returned as a one-line JSON envelope with diagnostic `cli.usage_error`, stage `cli`; without `--json` it prints to stderr. With `--protocol ndjson`, usage errors are emitted as a protocol `result` event.
 
@@ -110,7 +110,7 @@ dodeploy capabilities [--json]
 Prints the capability manifest as one-line JSON; `--json` is accepted and makes no difference because the manifest is always JSON. No files or network I/O.
 
 ```json
-{"schemaVersion":"1.0","command":"capabilities","version":"0.3.2","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
+{"schemaVersion":"1.0","command":"capabilities","version":"1.0.0","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
 ```
 
 Note: `targets` lists explicit runtime-target choices currently modeled per provider; GCP and Azure currently report empty arrays because their renderers do not expose AWS-style target selection.

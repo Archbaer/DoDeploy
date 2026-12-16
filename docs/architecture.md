@@ -105,7 +105,7 @@ The TypeScript CLI is still present in `src/` as the parity oracle. Its `--json`
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 
-Rust release assets/workflow and Homebrew template exist; TS npm remains the published path while Rust release cutover is pending, with macOS signing/notarization and tap publication as open release caveats. See [ci.md](ci.md) and [install.md](install.md).
+Rust release assets/workflow and Homebrew formula are the primary distribution; the npm package now wraps the platform Rust binaries. macOS signing/notarization remains pending. See [ci.md](ci.md) and [install.md](install.md).
 
 ## Local-only boundary
 
