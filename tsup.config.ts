@@ -10,5 +10,5 @@ export default defineConfig({
   minify: false,
   // Runtime packages are devDependencies for the development oracle only;
   // keep them external so the built CLI resolves them from node_modules.
-  external: ["@clack/prompts", "chalk", "commander", "figlet", "gradient-string", "yaml", "zod"],
+  external: ["@clack/prompts", "commander", "figlet", "gradient-string", "yaml", "zod"],
 });
