@@ -15,3 +15,6 @@ docs/superpowers/
 !README.md
 !docs/*.md
 rust/target/
+terraform-junit.xml
+vendor/
+*.tgz
