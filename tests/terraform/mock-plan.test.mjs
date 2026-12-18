@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scenarios } from "../scenarios/catalog.js";
+import { scenarios } from "../scenarios/catalog.mjs";
 
 describe("Terraform required case accounting", () => {
   it("declares successful and negative cases separately", () => {

@@ -1,18 +1,4 @@
-export type ProviderId = "aws" | "gcp" | "azure";
-export type Scenario = {
-  id: string;
-  level: "minimal" | "common" | "edge";
-  fixture?: string;
-  failure?: "unreadable-input" | "unwritable-output";
-  providers: readonly ProviderId[];
-  expectedOutcome: "generation" | "error";
-  expectedFiles: readonly string[];
-  expectedDiagnostics: readonly string[];
-  expectedDeferred: readonly ProviderId[];
-  interviewRecipe?: Readonly<Record<string, unknown>>;
-};
-
-const all = ["aws", "gcp", "azure"] as const;
+const all = ["aws", "gcp", "azure"];
 const outputFiles = [
   "providers.tf",
   "variables.tf",
@@ -21,13 +7,7 @@ const outputFiles = [
   "data.tf",
   "outputs.tf",
 ];
-const good = (
-  id: string,
-  level: Scenario["level"],
-  fixture: string,
-  expectedDeferred: ProviderId[] = [],
-  diagnostics: string[] = [],
-): Scenario => ({
+const good = (id, level, fixture, expectedDeferred = [], diagnostics = []) => ({
   id,
   level,
   fixture,
@@ -37,12 +17,7 @@ const good = (
   expectedDiagnostics: diagnostics,
   expectedDeferred,
 });
-const bad = (
-  id: string,
-  fixture: string | undefined,
-  diagnostic: string,
-  failure?: Scenario["failure"],
-): Scenario => ({
+const bad = (id, fixture, diagnostic, failure) => ({
   id,
   level: "edge",
   ...(fixture ? { fixture } : {}),
@@ -54,7 +29,7 @@ const bad = (
   expectedDeferred: [],
 });
 
-export const scenarios: readonly Scenario[] = [
+export const scenarios = [
   good("C01", "minimal", "single-web.yaml"),
   good("C02", "minimal", "single-worker.yaml"),
   good("C03", "common", "web-postgres.yaml", ["aws", "gcp", "azure"]),
@@ -101,6 +76,6 @@ export const scenarios: readonly Scenario[] = [
   bad("E24", "single-web.yaml", "cannot create output directory:", "unwritable-output"),
 ];
 
-export function scenariosFor(provider: ProviderId): readonly Scenario[] {
+export function scenariosFor(provider) {
   return scenarios.filter((scenario) => scenario.providers.includes(provider));
 }

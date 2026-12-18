@@ -1,23 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProviderId } from "../../src/providers/types.js";
 
-export type TerraformCheckResult = {
-  provider: ProviderId;
-  version: string;
-  logPaths: Record<"formatting" | "initialization" | "validation" | "mockPlan", string>;
-  formatting: { passed: boolean; exitCode: number };
-  initialization: { passed: boolean; exitCode: number };
-  validation: { passed: boolean; exitCode: number; result: unknown };
-  mockPlan: { passed: boolean; exitCode: number };
-};
-
-export function verifyTerraform(
-  dir: string,
-  options: { provider: ProviderId; strict: true },
-): TerraformCheckResult {
-  let version: string;
+export function verifyTerraform(dir, options) {
+  let version;
   try {
     version = execFileSync("terraform", ["version", "-json"], {
       encoding: "utf8",
@@ -29,7 +15,7 @@ export function verifyTerraform(
       { cause: error },
     );
   }
-  const versionObject = JSON.parse(version) as { terraform_version?: string };
+  const versionObject = JSON.parse(version);
   if (!versionObject.terraform_version)
     throw new Error("terraform version -json returned invalid JSON");
   if (versionObject.terraform_version !== "1.9.8") {
@@ -37,7 +23,7 @@ export function verifyTerraform(
       `Terraform 1.9.8 required for strict verification; found ${versionObject.terraform_version}`,
     );
   }
-  const run = (args: string[], encoding?: "utf8") => {
+  const run = (args, encoding) => {
     const result = spawnSync("terraform", args, {
       encoding,
       timeout: 180_000,
@@ -74,9 +60,9 @@ export function verifyTerraform(
     );
   const validationRun = run([`-chdir=${dir}`, "validate", "-json"], "utf8");
   writeFileSync(logPaths.validation, validationRun.stdout);
-  let validation: { valid?: boolean; error_count?: number };
+  let validation;
   try {
-    validation = JSON.parse(validationRun.stdout) as typeof validation;
+    validation = JSON.parse(validationRun.stdout);
   } catch {
     throw new Error(
       `terraform validate returned invalid JSON: ${validationRun.stdout}\n${validationRun.stderr}`,

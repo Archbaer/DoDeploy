@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verifyTerraform } from "../helpers/terraform.js";
+import { verifyTerraform } from "../helpers/terraform.mjs";
 
 describe("strict Terraform harness", () => {
   it("fails for a missing Terraform binary instead of skipping", () => {
