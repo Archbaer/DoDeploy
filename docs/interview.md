@@ -142,7 +142,7 @@ Command: `dodeploy generate [PATH] --protocol ndjson [--json] [other generate fl
 
 - `--protocol ndjson` implies interview when `--spec` is absent; it works with piped stdin and does not require a TTY.
 - `--json` is allowed with `--protocol ndjson` and emits **only** protocol events (no extra standalone envelope line).
-- Other `--protocol` values return diagnostic `protocol.unsupported` (stage `input`), exit `1`. The flag's `--help` description still reads “not implemented in this build”; `ndjson` is implemented.
+- Other `--protocol` values return diagnostic `protocol.unsupported` (stage `input`), exit `1`; `ndjson` is the supported value.
 - Stdout is one JSON object per line. Client writes one line per answer on stdin. Blank input lines are ignored.
 - Output event `type` values: `question`, `error`, `result`.
 

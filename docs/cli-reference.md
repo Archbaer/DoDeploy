@@ -62,7 +62,7 @@ dodeploy generate [PATH] [OPTIONS]
 | `--interview` | Rust only | default behavior | Explicitly request interview; conflicts with `--no-interview`. |
 | `--spec <file\|->` | Rust only | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
 | `--preview` | Rust only | off | Render and return files in the result; do not create/write output directory. |
-| `--protocol <name>` | Rust only | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. The `--help` flag description still says “not implemented in this build” even though `ndjson` works. |
+| `--protocol <name>` | Rust only | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
 | `--json` | both | off | One-line JSON envelope. On Rust, plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`; matches TS behavior. |
 
 ### Interview and non-interactive selection

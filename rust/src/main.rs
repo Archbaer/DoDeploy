@@ -73,7 +73,7 @@ enum Commands {
         /// render files and return them without writing to disk
         #[arg(long)]
         preview: bool,
-        /// machine protocol (not implemented in this build)
+        /// machine protocol (ndjson)
         #[arg(long, value_name = "name")]
         protocol: Option<String>,
         /// write structured JSON result
