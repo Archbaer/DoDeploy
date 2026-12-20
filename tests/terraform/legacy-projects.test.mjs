@@ -12,9 +12,7 @@ const rustBin = process.env.DODEPLOY_RUST_BIN ?? join(root, "rust/target/release
 const selected = process.env.DODEPLOY_TEST_PROVIDER;
 const mysqlIR = {
   ...dbIR,
-  datastores: [
-    { name: "db", engine: "mysql", version: "8.0.36-oraclelinux8", detected: true },
-  ],
+  datastores: [{ name: "db", engine: "mysql", version: "8.0.36-oraclelinux8", detected: true }],
   network: { ...dbIR.network, securityGroupRules: [{ from: "api", to: "db", port: 3306 }] },
 };
 const cases = [
@@ -54,9 +52,9 @@ describe("legacy Terraform integration cases", () => {
             `${scenario.name} (${providerId}) generation failed (${result.status}): ${result.stdout}\n${result.stderr}`,
           );
         }
-        expect(verifyTerraform(outDir, { provider: providerId, strict: true }).validation.passed).toBe(
-          true,
-        );
+        expect(
+          verifyTerraform(outDir, { provider: providerId, strict: true }).validation.passed,
+        ).toBe(true);
       }, 600_000);
     }
   }

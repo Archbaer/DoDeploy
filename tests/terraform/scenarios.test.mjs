@@ -34,7 +34,7 @@ function parseResult(result, context) {
   if (!text) throw new Error(`${context}: no JSON output; stderr=${result.stderr ?? ""}`);
   try {
     return JSON.parse(text);
-  } catch (error) {
+  } catch {
     throw new Error(`${context}: invalid JSON output: ${text}`);
   }
 }

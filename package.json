@@ -38,40 +38,21 @@
     "esbuild": "0.28.2"
   },
   "scripts": {
-    "dev": "tsx src/bin.ts",
-    "build": "tsup",
-    "start": "node dist/bin.js",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",
     "check:versions": "node scripts/check-exact-versions.mjs",
-    "ci": "npm run check:versions && npm run check:engines && npm run lint && npm run typecheck && npm run test:coverage && npm run build",
     "check:engines": "node scripts/check-engines.mjs",
+    "ci": "npm run check:versions && npm run check:engines && npm run lint",
     "test:terraform": "DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.mjs",
-    "test:golden": "node scripts/golden-parity.mjs --runner ts",
-    "test:golden:rust": "node scripts/golden-parity.mjs --runner rust",
+    "test:golden": "node scripts/golden-parity.mjs",
+    "test:golden:rust": "node scripts/golden-parity.mjs",
     "bench": "node scripts/bench.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@clack/core": "1.5.1",
-    "@clack/prompts": "1.8.1",
-    "@types/node": "26.6.11",
-    "@vitest/coverage-v8": "5.1.2",
     "audit-ci": "7.1.1",
-    "commander": "15.0.0",
-    "figlet": "1.12.0",
-    "gradient-string": "3.0.0",
     "lefthook": "2.3.2",
     "semver": "7.8.6",
-    "tsup": "8.5.1",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2",
-    "vitest": "5.1.2",
-    "yaml": "2.9.1",
-    "zod": "4.6.7"
+    "vitest": "5.1.2"
   }
 }

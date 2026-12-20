@@ -1,13 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,9 +9,7 @@ try {
   const goldenRoot = join(root, "tests/golden");
   const casesFile = join(goldenRoot, "cases.json");
 
-  let runner = "ts";
   let rustBin = "rust/target/release/dodeploy";
-  let update = false;
   let filter;
 
   const nextArg = (i, flag) => {
@@ -30,18 +20,12 @@ try {
 
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
-    if (arg === "--runner") runner = nextArg(i++, arg);
-    else if (arg === "--rust-bin") rustBin = nextArg(i++, arg);
-    else if (arg === "--update") update = true;
+    if (arg === "--runner") {
+      const runner = nextArg(i++, arg);
+      if (runner !== "rust") throw new Error(`unknown runner "${runner}" (expected rust)`);
+    } else if (arg === "--rust-bin") rustBin = nextArg(i++, arg);
     else if (arg === "--filter") filter = nextArg(i++, arg);
     else throw new Error(`unknown argument: ${arg}`);
-  }
-
-  if (runner !== "ts" && runner !== "rust") {
-    throw new Error(`unknown runner "${runner}" (expected ts|rust)`);
-  }
-  if (update && runner !== "ts") {
-    throw new Error("--update is only allowed with --runner ts; goldens are frozen TS behavior");
   }
 
   const allCases = JSON.parse(readFileSync(casesFile, "utf8"));
@@ -72,10 +56,7 @@ try {
     const outDir = hasOut ? mkdtempSync(join(tmpdir(), "dodeploy-golden-")) : undefined;
     try {
       const args = entry.args.map((arg) => (arg === "{out}" ? outDir : arg));
-      const command =
-        runner === "ts"
-          ? { file: process.execPath, args: ["--import", "tsx", "src/bin.ts", ...args] }
-          : { file: resolve(root, rustBin), args };
+      const command = { file: resolve(root, rustBin), args };
       const result = spawnSync(command.file, command.args, {
         cwd: root,
         encoding: "utf8",
@@ -84,7 +65,7 @@ try {
         stdio: ["ignore", "pipe", "pipe"],
       });
       if (result.error) {
-        throw new Error(`${entry.id}: failed to run ${runner} runner: ${result.error.message}`);
+        throw new Error(`${entry.id}: failed to run rust runner: ${result.error.message}`);
       }
       if (result.status === null) {
         const reason = result.signal ? `signal ${result.signal}` : "unknown reason";
@@ -103,23 +84,6 @@ try {
       };
     } finally {
       if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
-    }
-  }
-
-  function writeGolden(id, actual) {
-    const dir = join(goldenRoot, id);
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "stdout.txt"), actual.stdout, "utf8");
-    writeFileSync(join(dir, "stderr.txt"), actual.stderr, "utf8");
-    writeFileSync(join(dir, "exit.txt"), `${actual.status}\n`, "utf8");
-    if (actual.files.size > 0) {
-      const filesDir = join(dir, "files");
-      for (const [relative, content] of actual.files) {
-        const target = join(filesDir, ...relative.split("/"));
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content);
-      }
     }
   }
 
@@ -206,11 +170,6 @@ try {
   let failed = false;
   for (const entry of cases) {
     const actual = execute(entry);
-    if (update) {
-      writeGolden(entry.id, actual);
-      console.log(`updated ${entry.id}`);
-      continue;
-    }
     const mismatches = checkCase(entry, actual);
     if (mismatches.length === 0) continue;
     failed = true;
@@ -220,10 +179,8 @@ try {
 
   if (failed) {
     process.exitCode = 1;
-  } else if (update) {
-    console.log(`golden baseline updated: ${cases.length} cases (${runner})`);
   } else {
-    console.log(`golden parity OK: ${cases.length} cases (${runner})`);
+    console.log(`golden parity OK: ${cases.length} cases (rust)`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compose = resolve(root, "tests/compose/fixtures/web-db-redis.yaml");
 const outputRoot = resolve(tmpdir(), `dodeploy-ai-cli-eval-${Date.now()}`);
-const cli = ["--import", "tsx", resolve(root, "src/bin.ts")];
+const rustBin = resolve(root, "rust/target/release/dodeploy");
 const providers = ["aws", "gcp", "azure"];
 
 mkdirSync(outputRoot, { recursive: true });
@@ -16,7 +16,7 @@ mkdirSync(outputRoot, { recursive: true });
 function run(args) {
   const started = performance.now();
   try {
-    const stdout = execFileSync(process.execPath, [...cli, ...args], {
+    const stdout = execFileSync(rustBin, args, {
       cwd: root,
       encoding: "utf8",
       timeout: 30_000,

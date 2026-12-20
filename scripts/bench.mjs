@@ -8,11 +8,10 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = join(root, "tests/compose/fixtures/frontend-api-db.yaml");
-const distBin = join(root, "dist/bin.js");
 
 function parseArgs(argv) {
   const opts = {
-    runner: "ts",
+    runner: "rust",
     rustBin: "rust/target/release/dodeploy",
     runs: 10,
     json: false,
@@ -23,14 +22,13 @@ function parseArgs(argv) {
       if (i + 1 >= argv.length) die(`Missing value for ${arg}`);
       return argv[++i];
     };
-    if (arg === "--runner") opts.runner = next();
-    else if (arg === "--rust-bin") opts.rustBin = next();
+    if (arg === "--runner") {
+      const runner = next();
+      if (runner !== "rust") die(`Invalid --runner "${runner}" (expected rust)`);
+    } else if (arg === "--rust-bin") opts.rustBin = next();
     else if (arg === "--runs") opts.runs = next();
     else if (arg === "--json") opts.json = true;
     else die(`Unknown argument: ${arg}`);
-  }
-  if (opts.runner !== "ts" && opts.runner !== "rust") {
-    die(`Invalid --runner "${opts.runner}" (expected ts or rust)`);
   }
   const runs = Number(opts.runs);
   if (!Number.isInteger(runs) || runs < 1) {
@@ -46,12 +44,6 @@ function die(message) {
 }
 
 function buildCommand(opts) {
-  if (opts.runner === "ts") {
-    if (!existsSync(distBin)) {
-      die(`Missing TS build: ${distBin}. Run "npm run build" first.`);
-    }
-    return (args) => [process.execPath, [distBin, ...args]];
-  }
   const rustBin = resolve(root, opts.rustBin);
   if (!existsSync(rustBin)) {
     die(`Missing Rust binary: ${rustBin}. Build it with "cargo build --release" first.`);
