@@ -1,18 +1,17 @@
 # CLI reference
 
-Two CLIs share the name `dodeploy` and contract version `1.0.0`:
+The Rust CLI (`rust/`) implements contract version `1.0.0`:
 
-- **Rust (`rust/`, primary):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`, `--fail-on-deferred`.
-- **TypeScript (`src/`, parity oracle; development/test only):** `analyze`, `generate`, `doctor`.
+- `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; `generate` flags include `--interview`, `--spec`, `--preview`, `--protocol <name>`, and `--fail-on-deferred`.
 
-Rust non-interview behavior matches the TypeScript golden corpus (78 cases). Where the two differ, this page marks it. See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
+Non-interview behavior matches the frozen golden corpus (78 cases). See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
 
 ## Command surface
 
 ```text
 Usage: dodeploy [COMMAND]
 
-Commands (Rust):
+Commands:
   analyze       Parse a compose file and report findings + recommendations
   generate      Compose (or interview) → rules → Terraform fileset on disk
   capabilities  Machine-readable provider, option, and command catalog
@@ -20,9 +19,9 @@ Commands (Rust):
   mcp           Run a synchronous MCP server over stdio (newline-delimited JSON-RPC 2.0)
 ```
 
-No subcommand prints help (TS prints its banner plus help). `--help` exits 0. `--version` prints `dodeploy 1.0.0` in Rust and `1.0.0` in TS.
+No subcommand prints help. `--help` exits 0. `--version` prints `dodeploy 1.0.0`.
 
-Rust parse/usage errors exit `1` (not `2`). With `--json` on `analyze`/`generate`/`doctor` (or `capabilities`), malformed usage is returned as a one-line JSON envelope with diagnostic `cli.usage_error`, stage `cli`; without `--json` it prints to stderr. With `--protocol ndjson`, usage errors are emitted as a protocol `result` event.
+Parse/usage errors exit `1` (not `2`). With `--json` on `analyze`/`generate`/`doctor` (or `capabilities`), malformed usage is returned as a one-line JSON envelope with diagnostic `cli.usage_error`, stage `cli`; without `--json` it prints to stderr. With `--protocol ndjson`, usage errors are emitted as a protocol `result` event.
 
 ## `analyze`
 
@@ -53,31 +52,31 @@ dodeploy generate [PATH] [OPTIONS]
 
 | Argument/flag | Availability | Default | Notes |
 | --- | --- | --- | --- |
-| `[PATH]` | both | — | Compose file. Omit to start greenfield interview. Mutually exclusive with `--spec` (Rust). |
-| `--provider <id>` | both | interview asks; non-interview requires | `aws`, `gcp`, or `azure`. Skipped as an interview question when supplied. Overrides IR/spec provider. Non-interactive Compose requires an explicit value; `--spec` may use the spec's default. |
-| `--budget <level>` | both | `balanced` | `cheapest`, `balanced`, or `production`. Skipped as a question when supplied; overrides spec budget. |
-| `-o, --out <dir>` | both | `dodeploy-infra` | Output directory. Ignored for writes when previewing; preview does not create it. |
-| `--name <name>` | both | `app` for interview-only | Project name when no Compose path is supplied. Compose's `name` (or `app`) is used when a path is given. A spec uses `meta.name`. |
-| `--no-interview` | both | off | Skip interview; requires Compose + `--provider` (unless `--spec` on Rust). |
-| `--interview` | Rust only | default behavior | Explicitly request interview; conflicts with `--no-interview`. |
-| `--spec <file\|->` | Rust only | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
-| `--preview` | Rust only | off | Render and return files in the result; do not create/write output directory. |
-| `--protocol <name>` | Rust only | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
-| `--fail-on-deferred` | Rust only | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`; result `status` still reports `deferred`. |
-| `--json` | both | off | One-line JSON envelope. On Rust, plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`; matches TS behavior. |
+| `[PATH]` | Rust | — | Compose file. Omit to start greenfield interview. Mutually exclusive with `--spec` (Rust). |
+| `--provider <id>` | Rust | interview asks; non-interview requires | `aws`, `gcp`, or `azure`. Skipped as an interview question when supplied. Overrides IR/spec provider. Non-interactive Compose requires an explicit value; `--spec` may use the spec's default. |
+| `--budget <level>` | Rust | `balanced` | `cheapest`, `balanced`, or `production`. Skipped as a question when supplied; overrides spec budget. |
+| `-o, --out <dir>` | Rust | `dodeploy-infra` | Output directory. Ignored for writes when previewing; preview does not create it. |
+| `--name <name>` | Rust | `app` for interview-only | Project name when no Compose path is supplied. Compose's `name` (or `app`) is used when a path is given. A spec uses `meta.name`. |
+| `--no-interview` | Rust | off | Skip interview; requires Compose + `--provider` (unless `--spec`). |
+| `--interview` | Rust | default behavior | Explicitly request interview; conflicts with `--no-interview`. |
+| `--spec <file\|->` | Rust | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
+| `--preview` | Rust | off | Render and return files in the result; do not create/write output directory. |
+| `--protocol <name>` | Rust | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
+| `--fail-on-deferred` | Rust | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`; result `status` still reports `deferred`. |
+| `--json` | Rust | off | One-line JSON envelope. Plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`. |
 
 ### Interview and non-interactive selection
 
 - `generate` without `--no-interview` and without `--spec` runs the interview, even if a Compose path is supplied (the questions then adapt around detected services/datastores/volumes). Use `--no-interview` for deterministic CI/agent generation.
 - No Compose path and no interview driver (`--no-interview`) fails with `no compose file given — drop --no-interview to answer a few questions instead` (stage `compose`).
 - Non-TTY stdin in plain interview fails fast with `interview.tty_required`; use `--no-interview` or `--protocol ndjson`.
-- TTY Ctrl+C/Escape cancels with exit code `130` and `Interview cancelled` (TS uses `process.exit(130)`; Rust maps `Cancelled` to 130).
+- TTY Ctrl+C/Escape cancels with exit code `130` and `Interview cancelled` (maps `Cancelled` to 130).
 - Rust `--protocol ndjson` does not require a TTY and streams line-delimited question/error/result events; see [interview.md](interview.md).
 
 ### Output behavior
 
 - Default write: creates `--out` then writes all rendered files. If render produces any `error` diagnostic (for example duplicate labels after Terraform name sanitization), nothing is written and exit is 1.
-- `--preview` (Rust): returns `preview` map of filename → content and `files` list of filenames; `status` is `success` or `deferred`; does not create the directory. JSON `preview` is omitted on writes.
+- `--preview`: returns `preview` map of filename → content and `files` list of filenames; `status` is `success` or `deferred`; does not create the directory. JSON `preview` is omitted on writes.
 - `status` is `deferred` when any generated file contains `TODO(dodeploy)`; exit remains 0 unless `--fail-on-deferred` is set, in which case exit is 1. Otherwise `status` is `success`.
 - Non-JSON output prints written/preview files, recommendations count, diagnostics, deferred items, and `Next: cd <out> && terraform init && terraform plan`.
 - Spec input requires `meta.name` in JSON; `--name` does not fill it. Defaults in spec: meta `region: us-east-1`, `source: compose`, `provider: aws`, `budget: balanced`; compute/datastores/storage empty; omitted network uses default VPC/CIDR values.
@@ -102,7 +101,7 @@ JSON envelope sets `checks` to the array and `status: "error"` when a critical c
 dodeploy doctor docker-compose.yaml --json
 ```
 
-## `capabilities` (Rust only)
+## `capabilities`
 
 ```text
 dodeploy capabilities [--json]
@@ -116,7 +115,7 @@ Prints the capability manifest as one-line JSON; `--json` is accepted and makes 
 
 Note: `targets` lists explicit runtime-target choices currently modeled per provider; GCP and Azure currently report empty arrays because their renderers do not expose AWS-style target selection.
 
-## `mcp` (Rust only)
+## `mcp`
 
 ```text
 dodeploy mcp
@@ -144,13 +143,13 @@ Every `--json` command result (and the protocol `result` event) is a single JSON
 | Field | Type | Notes |
 | --- | --- | --- |
 | `schemaVersion` | string | Always `"1.0"` in this release. |
-| `command` | string | `analyze`, `generate`, `doctor` (TS and Rust); capability manifest uses `capabilities` but a different object shape. |
+| `command` | string | `analyze`, `generate`, `doctor`, `capabilities`, or `mcp`. |
 | `status` | `success` \| `deferred` \| `error` | `deferred` means success with one or more deferred TODO lines; errors exit 1. |
 | `provider` | optional string | Omitted when unknown/not determined (for example early unknown provider or doctor). |
 | `diagnostics` | array | Each `{code, stage, severity, message, location?}`; severity `info` \| `warning` \| `error`. |
 | `recommendations` | array | Each `{ruleId, severity, message, rationale, costTier?, accepted?}`; recommendation severity `info` \| `suggestion` \| `warning`; cost tier `free` \| `low` \| `medium` \| `high`. Current rules omit `accepted`. |
 | `files` | string[] | Written filenames, or preview filenames when previewing; empty for analyze/doctor/errors. Ordered by provider renderer. |
-| `preview` | optional object | Rust only; map of filename → rendered content for preview. Omitted when written. |
+| `preview` | optional object | Map of filename → rendered content for preview. Omitted when written. |
 | `deferred` | string[] | Trimmed lines containing `TODO(dodeploy)` from rendered files. |
 | `checks` | optional array | Doctor only; each `{id, label, ok, critical, detail}`. |
 

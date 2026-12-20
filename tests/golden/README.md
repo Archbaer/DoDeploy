@@ -19,7 +19,7 @@ Each golden directory contains:
 `cases.json` contains 78 cases:
 
 - **60 standard generation cases** covering scenarios `C01`–`C20` from
-  `tests/scenarios/catalog.ts` across all three providers (`aws`, `gcp`,
+  `tests/scenarios/catalog.mjs` across all three providers (`aws`, `gcp`,
   `azure`), using deterministic IDs `generate-<fixture-slug>-<provider>`. The
   five pre-existing standard cases (`generate-single-web-aws`,
   `generate-web-db-redis-aws`, `generate-frontend-api-db-gcp`,

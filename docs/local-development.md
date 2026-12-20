@@ -1,49 +1,40 @@
 # Local development
 
-Both CLIs live in this repository: the primary Rust implementation in `rust/` and the TypeScript parity oracle in `src/`. Keep TS as the oracle while fixing shared behavior; Rust is the 1.0.0 release distribution.
+DoDeploy 1.0.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite.
 
 ## Prerequisites
 
 | Tool | Version / purpose |
 | --- | --- |
-| Node.js | `>=22.12` (`package.json` engines; CI covers 22.12.0 and 24). Required for TS CLI, tests, scripts, and Node-based golden/bench runners. |
+| Node.js | `>=22.12` (`package.json` engines; CI covers 22.12.0 and 24). Required for npm wrapper, scripts, Biome, and Terraform tests. |
 | npm | Uses `package-lock.json` with `npm ci`. |
 | Rust | Stable toolchain; `rustfmt` and `clippy` for CI-equivalent checks. `rust/Cargo.lock` is locked. |
-| Terraform | Exactly `1.9.8` for `npm run test:terraform`; not needed for generation/unit tests. Network access or provider cache needed for `terraform init`. |
+| Terraform | Exactly `1.9.8` for `npm run test:terraform`; not needed for unit tests or golden parity. Network access or provider cache needed for `terraform init`. |
 | Python 3 | Present in strict Terraform CI verification environment. |
 | cargo-deny | Optional locally; CI installs it to run `cargo deny check advisories bans sources licenses`. |
 
-No cloud credentials are needed for local generation, TS/Rust tests, golden parity, or mocked Terraform plans. Terraform `init/plan` of generated output from your own steps needs the relevant provider and credentials.
+No cloud credentials are needed for local generation, Rust tests, golden parity, or mocked Terraform plans. Terraform `init/plan` of generated output from your own steps needs the relevant provider and credentials.
 
 ## Setup and common commands
 
 ```bash
 npm ci
-npm run dev -- --help
+npm run check:versions
 npm run ci
 ```
 
-`npm run ci` runs `check:versions`, `check:engines`, `lint`, `typecheck`, `test:coverage`, and `build` (it does not include Terraform tests or golden parity).
+`npm run ci` runs `check:versions`, `check:engines`, and `lint`. It does not include Terraform tests, golden parity, or audit.
 
 | npm script | What it does |
 | --- | --- |
-| `dev` | `tsx src/bin.ts` (pass CLI args after `--`, e.g. `npm run dev -- analyze file.yaml --provider aws`). |
-| `build` | `tsup` → `dist/bin.js`; `node dist/bin.js ...` runs the built CLI. |
-| `start` | `node dist/bin.js`. |
-| `test` | `vitest run`, excludes `tests/terraform/**`. |
-| `test:watch` | `vitest` watch mode. |
-| `test:coverage` | `vitest run --coverage` with 80% thresholds on non-entry `src/**`. |
-| `test:terraform` | `DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.ts`. |
-| `test:golden` | `node scripts/golden-parity.mjs --runner ts` (78 cases, TS source via tsx). |
-| `test:golden:rust` | `node scripts/golden-parity.mjs --runner rust` (needs release binary). |
-| `bench` | `node scripts/bench.mjs`; requires built TS `dist/bin.js`. |
+| `test:terraform` | `DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.mjs`; builds/spawns the Rust binary. |
+| `test:golden` / `test:golden:rust` | `node scripts/golden-parity.mjs` (78 cases; requires release binary). |
+| `bench` | `node scripts/bench.mjs`; requires release binary. |
 | `lint` / `format` | `biome check .` / `biome format --write .`. |
-| `typecheck` | `tsc --noEmit`. |
 | `check:versions` | Fails if any dependency spec is not exact `x.y.z`. |
 | `check:engines` | Verifies declared minimum Node satisfies production dependency engines. |
-| `ci` | Local aggregate matching the quality gate minus Terraform/golden/audit/smoke. |
 
-A `lefthook.yml` pre-commit hook runs `npx biome ci .` and `npx tsc --noEmit` when lefthook hooks are installed.
+A `lefthook.yml` pre-commit hook runs `npx biome ci .` when lefthook hooks are installed.
 
 ## Rust development
 
@@ -70,12 +61,12 @@ The release binary is required for golden parity (`--rust-bin` can point elsewhe
 ## Golden parity and Terraform verification
 
 ```bash
-npm run test:golden          # TS runner; executes src/bin.ts via tsx, no build required
-npm run test:golden:rust     # requires cargo build --release --locked first
+(cd rust && cargo build --release --locked)
+npm run test:golden          # 78 cases against frozen snapshots
 npm run test:terraform       # Terraform 1.9.8; provider matrix or DODEPLOY_TEST_PROVIDER=aws
 ```
 
-- Goldens live in `tests/golden/` and are frozen TypeScript output. Never update casually; only maintainers run `node scripts/golden-parity.mjs --runner ts --update` after reviewing the diff. Rust updates are refused. Use `--filter <substring>` for focused runs.
+- Goldens live in `tests/golden/` and are frozen reviewed output. Changes require explicit maintainer review; `--filter <substring>` narrows a run.
 - For local Terraform verification, install Terraform 1.9.8 exactly (`terraform version -json` must report `1.9.8`), ensure Python 3 is available, and allow provider downloads/cache. Optional `DODEPLOY_TEST_PROVIDER=aws|gcp|azure` narrows scenarios; `DODEPLOY_REQUIRE_TERRAFORM=1` is set by the script and required by the suite.
 - The strict helper runs `fmt -check -diff -recursive`, `init -backend=false`, `validate -json`, and mocked `terraform test` plans with synthetic `TF_VAR_*` values. It does not deploy or use cloud credentials.
 - More detail: [testing.md](testing.md).
@@ -83,31 +74,27 @@ npm run test:terraform       # Terraform 1.9.8; provider matrix or DODEPLOY_TEST
 ## Benchmarks
 
 ```bash
-npm run build
-node scripts/bench.mjs --runner ts --runs 10 --json
-
 (cd rust && cargo build --release --locked)
-node scripts/bench.mjs --runner rust --runs 10 --json
+node scripts/bench.mjs --runs 10 --json
 ```
 
-The script measures `--version` startup and small-fixture `generate` (temp output dir), reporting min/median/p95 in milliseconds with one warm-up run. It has no pass/fail threshold and CI does not gate on it.
+The script measures `--version` startup and small-fixture `generate` (temp output dir), reporting min/median/p95 in milliseconds with one warm-up run. It has no pass/fail threshold; CI runs an informational 3-run smoke check.
 
 ## Repository layout
 
 | Path | Role |
 | --- | --- |
-| `src/` | TypeScript CLI/renderers/interview (parity oracle). |
-| `rust/src/` | Rust rewrite, including capabilities/NDJSON/MCP; `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/deny.toml`. |
-| `tests/` | Vitest suites, Compose fixtures, golden corpus, Terraform helpers/scenarios. |
-| `scripts/` | `golden-parity.mjs`, `bench.mjs`, exact-version and engines guards, AI CLI eval/bench helpers. |
-| `packaging/`, `install.sh` | Rust release installer, Homebrew template, npm wrapper entrypoint, formula renderer. |
+| `rust/src/` | Rust CLI, including capabilities/NDJSON/MCP; `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/deny.toml`. |
+| `tests/` | Terraform Vitest tests (`.test.mjs`), Compose fixtures, golden corpus, Terraform helpers/scenarios. |
+| `scripts/` | `golden-parity.mjs`, `bench.mjs`, exact-version and engines guards, AI CLI eval helper. |
+| `bin/`, `packaging/`, `install.sh` | npm wrapper, Homebrew template/formula renderer, POSIX installer. |
 | `.github/workflows/` | `ci.yml`, `release-rust.yml` (Rust release, npm wrapper, Homebrew formula). |
 | `docs/` | Documentation (this directory). |
 
 ## Style and change discipline
 
-- TypeScript formatting/lint via Biome; Rust via `cargo fmt` and `cargo clippy -D warnings`.
+- JavaScript/MJS formatting and lint via Biome; Rust via `cargo fmt` and `cargo clippy -D warnings`.
 - npm dependency versions are exact; changing one requires updating `package-lock.json` and passing `check:versions`/`check:engines`.
-- If output JSON or generated HCL changes intentionally, update goldens only via the TS runner after reviewing exact diffs, and keep Rust parity passing.
+- If output JSON or generated HCL changes intentionally, update goldens only after reviewing exact diffs and keep the Rust golden runner passing.
 - Keep changes local-only: no cloud SDK/HTTP calls, no auto-provisioning, and no secrets in generated env blocks or fixtures beyond synthetic test sentinels.
 - Do not edit `docs/rust-rewrite-plan.md` during feature work; release cutover is complete for 1.0.0, while macOS signing/notarization and optional Homebrew tap automation remain caveats.

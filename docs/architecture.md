@@ -1,6 +1,6 @@
 # Architecture
 
-DoDeploy is a local CLI with one normalized ProjectIR and three provider-specific rule/render implementations. The Rust implementation in `rust/` is primary; the TypeScript implementation in `src/` remains the parity oracle and npm-published path during transition. There is no server, database, cloud SDK, or background runtime.
+DoDeploy is a local CLI with one normalized ProjectIR and three provider-specific rule/render implementations, implemented in Rust under `rust/`. There is no server, database, cloud SDK, or background runtime.
 
 ## Component flow
 
@@ -36,20 +36,20 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 
 ## Module layout
 
-| Concern | TypeScript (parity oracle) | Rust (primary) |
-| --- | --- | --- |
-| CLI entry / dispatch | `src/bin.ts`, `src/cli.ts` | `rust/src/main.rs` |
-| Result envelope / diagnostics | `src/cli-result.ts`, `src/ir/result.ts` | `rust/src/result.rs` |
-| Compose parse / validate / normalize | `src/compose/*.ts` | `rust/src/compose.rs` |
-| ProjectIR schema and network derivation | `src/ir/*.ts` | `rust/src/ir.rs` |
-| Recommendation rules | `src/rules/engine.ts` + `src/providers/*/rules/*.ts` | `recommendations()` in `rust/src/providers/*.rs` |
-| Renderers / HCL helpers | `src/providers/*/render.ts`, `src/render/*` | `rust/src/providers/*.rs`, `rust/src/hcl.rs` |
-| Fileset write | `src/render/write.ts` | `rust/src/write.rs` |
-| Generate orchestration | `src/generate.ts` | `rust/src/generate.rs` |
-| Interview catalog / drivers | `src/interview/*.ts` | `rust/src/interview/*.rs` |
-| Doctor | `src/doctor.ts` | `rust/src/doctor.rs` |
-| Agent surfaces | — | `rust/src/capabilities.rs`, `rust/src/mcp.rs`, spec/preview/protocol in `generate.rs`/`main.rs` |
-| Tests / parity harness | `tests/**/*.test.ts`, `scripts/golden-parity.mjs` | inline `#[cfg(test)]` modules, `tests/golden` shared corpus |
+| Concern | Location |
+| --- | --- |
+| CLI entry / dispatch | `rust/src/main.rs` |
+| Result envelope / diagnostics | `rust/src/result.rs` |
+| Compose parse / validate / normalize | `rust/src/compose/` modules |
+| ProjectIR schema and network derivation | `rust/src/ir.rs` |
+| Recommendation rules | `recommendations()` in `rust/src/providers/*.rs` |
+| Renderers / HCL helpers | `rust/src/providers/*.rs`, `rust/src/hcl.rs` |
+| Fileset write | `rust/src/write.rs` |
+| Generate orchestration | `rust/src/generate.rs` |
+| Interview catalog / drivers | `rust/src/interview/*.rs` |
+| Doctor | `rust/src/doctor.rs` |
+| Agent surfaces | `rust/src/capabilities.rs`, `rust/src/mcp.rs`, spec/preview/protocol in `generate.rs`/`main.rs` |
+| Tests / parity harness | inline `#[cfg(test)]` modules, `tests/terraform/*.test.mjs`, `scripts/golden-parity.mjs`, `tests/golden` frozen corpus |
 
 ## Pipeline
 
@@ -72,7 +72,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 
 ## ProjectIR
 
-The cloud-neutral IR is camelCase JSON and shared schema across TS/Rust:
+The cloud-neutral IR is camelCase JSON:
 
 - `meta`: `name`, `region`, `source`, `provider`, `budget`.
 - `compute[]`: service name/source/kind, optional AWS `target`, image/buildContext, ports, cpu/memoryMb, env map, secret key list, command/entrypoint arrays, optional healthcheck, dependsOn.
@@ -99,14 +99,14 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 - **NDJSON protocol:** streaming interview for clients without a TTY.
 - **MCP server:** synchronous newline-delimited JSON-RPC 2.0 over stdio (no async runtime). Methods `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`. Tools reuse the same capability/analyze/generate/doctor code. Preview defaults on; write requires `out` unless `preview: true`. Resource exposes the capability manifest.
 
-## TypeScript oracle and parity
+## Golden parity
 
-The TypeScript CLI is still present in `src/` as the parity oracle. Its `--json` outputs and generated Terraform files form `tests/golden/cases.json` (78 cases); both TS and Rust runners compare stdout, stderr, exit code, and output trees byte-for-byte (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked`, release build, and the Rust golden runner. The Rust suite has 112 tests.
+The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (112 tests), release build, golden parity, and benchmark smoke.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 
-Rust release assets/workflow and Homebrew formula are the primary distribution; the npm package now wraps the platform Rust binaries. macOS signing/notarization remains pending. See [ci.md](ci.md) and [install.md](install.md).
+Rust release assets/workflow and Homebrew formula are the primary distribution; the npm package wraps the platform Rust binaries. macOS signing/notarization remains pending. See [ci.md](ci.md) and [install.md](install.md).
 
 ## Local-only boundary
 
-Runtime dependencies: Node standard library/CLI packages for TS, or Rust crates (serde, clap, cliclack, indexmap, yaml_serde) for Rust. Neither implementation includes an HTTP client or cloud SDK. Network access is only needed for installing packages/toolchains, fetching Terraform providers when you run Terraform, or release/installer downloads. `doctor` invokes the local `terraform version` command only to report availability.
+Runtime dependencies: Rust crates (serde, clap, cliclack, indexmap, yaml_serde). Node.js is used only for the npm wrapper and development/CI scripts. No implementation includes an HTTP client or cloud SDK. Network access is only needed for installing packages/toolchains, fetching Terraform providers when you run Terraform, or release/installer downloads. `doctor` invokes the local `terraform version` command only to report availability.

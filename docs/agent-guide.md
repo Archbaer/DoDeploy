@@ -1,6 +1,6 @@
 # Agent guide
 
-DoDeploy's agent surface is in the Rust CLI (`rust/`), the primary implementation. It is deterministic, local-only, and needs no TTY for automation. Build it from source (`cd rust && cargo build --release --locked`) and run `rust/target/release/dodeploy`; TypeScript remains the parity oracle and does not expose these flags/commands.
+DoDeploy's agent surface is in the Rust CLI (`rust/`). It is deterministic, local-only, and needs no TTY for automation. Build it from source (`cd rust && cargo build --release --locked`) and run `rust/target/release/dodeploy`.
 
 Surfaces:
 

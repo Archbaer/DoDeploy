@@ -67,19 +67,18 @@ flowchart LR
   IR --> R[Rules → render → write]
 ```
 
-Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain interview fails with `interview.tty_required`; plain `--json` with an interview fails with `interview.json_unsupported` (preserving the TypeScript contract). Use `--no-interview`, `--spec`, or `--protocol ndjson` for automation.
+Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain interview fails with `interview.tty_required`; plain `--json` with an interview fails with `interview.json_unsupported` (preserving the original contract). Use `--no-interview`, `--spec`, or `--protocol ndjson` for automation.
 
 ## Stack and status
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 shared golden cases pass against TS and Rust; 111 Rust tests. |
-| TypeScript CLI (`src/`) | Parity oracle / tests | Retained as the reference implementation and parity oracle during development; old npm 0.3.2 is superseded by the 1.0.0 Rust-wrapper package. TS and Rust are fixed together where golden parity requires. |
+| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 112 Rust tests pass. |
 | Rust distribution (1.0.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. macOS Developer ID signing/notarization remains pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
 
-**Stack:** Release binary: Rust 2024 (`clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`, `tempfile`), synchronous stdio MCP server with no async runtime. Development oracle: Node.js ≥ 22.12, TypeScript, Commander, Clack, Zod, YAML, tsup, Vitest, Biome. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
+**Stack:** Release binary: Rust 2024 (`clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`, `tempfile`), synchronous stdio MCP server with no async runtime. Node.js ≥ 22.12 runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
 ## Quick start
 
@@ -113,10 +112,6 @@ cd dodeploy-infra && terraform init && terraform plan
 
 `generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview.
 
-### TypeScript oracle (development only)
-
-The TS oracle remains in `src/` and is exercised by tests/golden parity; it is not the release distribution. Run it from source with `npm install` then `npm run dev -- ...` or `npx tsx src/bin.ts --help`.
-
 macOS Developer ID signing/notarization and Linux binary signing are not implemented. Integrity relies on checksums, GitHub artifact attestations, and release provenance. See [Install](docs/install.md).
 
 ## What it generates
@@ -141,7 +136,7 @@ A recommendation (for example ECR, Secrets Manager, EFS, Cloud CDN, Azure Files)
 | Compose → cloud-neutral ProjectIR → provider renderers | Rules and HCL stay testable and provider-specific limits stay explicit |
 | Local-only generation | No cloud credentials or API calls; review happens before `terraform apply` |
 | JSON envelope `schemaVersion: "1.0"` with stable diagnostic `code`/`stage` | Scripts and agents parse one contract; exit 0 success/deferred, 1 error |
-| Frozen TypeScript golden corpus (78 cases) | Rust rewrite is checked byte-for-byte against the TS oracle for stdout, stderr, exit, and generated files |
+| Frozen golden corpus (78 cases) | Rust CLI output is checked byte-for-byte against reviewed snapshots for stdout, stderr, exit, and generated files |
 | Explicit `TODO(dodeploy)` lines and `deferred` array | Unimplemented runtime details stay visible; `generate` reports `status: "deferred"` |
 | Spec + preview before write; MCP preview by default | Agent workflows can inspect output without mutating disk |
 | Exact npm dependency versions and lockfile-only Rust builds | Reproducible CI and release artifacts |

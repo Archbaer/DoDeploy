@@ -74,7 +74,7 @@ rust/target/release/dodeploy --version
 rust/target/release/dodeploy capabilities --json
 ```
 
-The release binary is `rust/target/release/dodeploy`. Use `rust/target/debug/dodeploy` for a faster debug build. Rust is the primary implementation; the TypeScript implementation in `src/` remains the parity oracle and test suite only (`npm install`, `npm run dev -- ...`).
+The release binary is `rust/target/release/dodeploy`. Use `rust/target/debug/dodeploy` for a faster debug build. Rust is the only implementation.
 
 ## Release assets
 

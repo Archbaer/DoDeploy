@@ -2,13 +2,13 @@
 
 DoDeploy turns Compose files, an interactive interview, or a ProjectIR JSON spec into editable Terraform for AWS, GCP, and Azure. It runs locally and never provisions resources.
 
-Current state: the Rust CLI in `rust/` is the primary implementation and 1.0.0 distribution; it passes all 78 shared golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. TypeScript (`src/`) remains the parity oracle and test suite; the npm package now wraps the platform Rust binary.
+Current state: the Rust CLI in `rust/` is the implementation and 1.0.0 distribution; it passes all 78 frozen golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. The TypeScript oracle has been retired; the npm package wraps the platform Rust binary.
 
 ## Start here
 
 | Goal | Document |
 | --- | --- |
-| Install or build either CLI | [install.md](install.md) |
+| Install or build the CLI | [install.md](install.md) |
 | Commands, flags, envelope, exit and error codes | [cli-reference.md](cli-reference.md) |
 | Drive DoDeploy from an LLM/agent | [agent-guide.md](agent-guide.md) |
 | Interactive TTY and NDJSON interview behavior | [interview.md](interview.md) |
@@ -38,6 +38,6 @@ flowchart LR
 ```
 
 - Analysis and generation call no cloud APIs. `terraform init/plan/apply` are separate, user-run steps.
-- Rust-only surfaces: `capabilities`, `generate --spec`, `--preview`, `--protocol ndjson`, `mcp`.
+- Agent surfaces: `capabilities`, `generate --spec`, `--preview`, `--protocol ndjson`, `mcp`.
 - Generated output is a starter. Review every `TODO(dodeploy)` item and Terraform plan before applying.
-- 78 golden cases (`tests/golden/cases.json`) compare exact TS and Rust stdout, stderr, exit code, and files; Rust has 112 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.
+- 78 golden cases (`tests/golden/cases.json`) compare Rust stdout, stderr, exit code, and files byte-for-byte against frozen snapshots; Rust has 112 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.

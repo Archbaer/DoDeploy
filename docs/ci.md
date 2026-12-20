@@ -1,6 +1,6 @@
 # CI and releases
 
-Workflows live in `.github/workflows/`. CI validates both implementations (Rust primary, TS oracle) and generated Terraform; releases are cut over to the Rust release pipeline (`release-rust.yml`). Branch-protection settings are repository configuration outside the workflow files and are not asserted here.
+Workflows live in `.github/workflows/`. CI validates the Rust CLI and generated Terraform; releases use the Rust release pipeline (`release-rust.yml`). Branch-protection settings are repository configuration outside the workflow files and are not asserted here.
 
 ## CI (`ci.yml`)
 
@@ -8,13 +8,13 @@ Triggers: pushes to `main` and pull requests. Top-level permission: `read-all`.
 
 | Job | Environment | What it runs |
 | --- | --- | --- |
-| `quality` | Ubuntu, Node matrix `22.12.0` and `24` | `npm ci`; `node scripts/check-exact-versions.mjs`; `node scripts/check-engines.mjs`; `npx biome ci .`; `npx tsc --noEmit`; `npx vitest run --coverage`; `npm run build`; `node dist/bin.js --help`; `npx audit-ci --high`. |
-| `terraform-verification` | Ubuntu, Node 24, Terraform `1.9.8`, matrix `aws`, `gcp`, `azure` (`fail-fast: false`) | `npm ci`; `npm run build`; verify Terraform version is exactly 1.9.8 and Python 3 prints; warm/cache provider plugins (`TF_PLUGIN_CACHE_DIR`); `npx vitest run --config vitest.terraform.config.ts`; upload `terraform-junit.xml` and `/tmp/dodeploy-*` evidence when available. Env sets `DODEPLOY_REQUIRE_TERRAFORM=1`, `DODEPLOY_TEST_PROVIDER`, `TF_IN_AUTOMATION=1`, `TF_INPUT=0`. |
+| `quality` | Ubuntu, Node matrix `22.12.0` and `24` | `npm ci`; `node scripts/check-exact-versions.mjs`; `node scripts/check-engines.mjs`; `npx biome ci .`; `npx audit-ci --high`. |
+| `terraform-verification` | Ubuntu, Node 24, stable Rust, Terraform `1.9.8`, matrix `aws`, `gcp`, `azure` (`fail-fast: false`) | `npm ci`; `cargo build --release --locked` in `rust/`; verify Terraform version is exactly 1.9.8 and Python 3 prints; warm/cache provider plugins (`TF_PLUGIN_CACHE_DIR`); `npx vitest run --config vitest.terraform.config.mjs`; upload `terraform-junit.xml` and `/tmp/dodeploy-*` evidence when available. Env sets `DODEPLOY_REQUIRE_TERRAFORM=1`, `DODEPLOY_TEST_PROVIDER`, `TF_IN_AUTOMATION=1`, `TF_INPUT=0`. |
 | `rust` | Ubuntu, Node 22, stable Rust with `rustfmt`, `clippy` | In `rust/`: `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings`; `cargo test --locked` (112 tests); `cargo build --release --locked`; then root `node scripts/golden-parity.mjs --runner rust`; `node scripts/bench.mjs --runner rust --runs 3 --json`. |
 | `rust-security` | Ubuntu | Installs `cargo-deny`; in `rust/`: `cargo deny check advisories bans sources licenses` (config `rust/deny.toml`). |
 | `scan` | Ubuntu | OSV scanner action v2.7.1 with `--lockfile=package-lock.json --lockfile=rust/Cargo.lock --recursive ./`. |
 
-The quality job runs `npx audit-ci --high` but does not run Terraform verification or golden parity. TS golden checks are available locally via `npm run test:golden`; CI runs the Rust golden runner in the `rust` job, covering all 78 cases against the shared corpus.
+The quality job runs `npx audit-ci --high` but does not run Terraform verification or golden parity. Golden checks are available locally via `npm run test:golden`; CI runs the Rust golden runner in the `rust` job, covering all 78 cases against the frozen corpus.
 
 Provider plugin cache key uses `hashFiles('tests/terraform/locks/**')` (directory may be empty); Terraform verification tests generate filesets and run strict fmt/init/validate/mocked test plan (see [testing.md](testing.md)).
 
@@ -48,12 +48,12 @@ Each build job packages a tarball `dodeploy-v<version>-<target>.tar.gz` containi
 - Stages the four platform binaries under `vendor/<target>/dodeploy`, publishes the npm wrapper package `@archbaer/dodeploy@<version>` to npmjs (`--provenance --access public`, skips existing) and GitHub Packages (skips existing). Independent npm, GitHub Packages, and Homebrew steps run after a prior step failure unless the job is cancelled.
 - Optional Homebrew tap update: if secret `HOMEBREW_TAP_TOKEN` is set, creates/updates `Formula/dodeploy.rb` in `Archbaer/homebrew-tap` on `main` (skips if content already identical). If unset, logs that the tap update is skipped; the formula remains on the release and tap can be updated manually.
 
-Caveats: 1.0.0 is the first Rust release; the old TypeScript release workflow has been removed. macOS Developer ID signing/notarization is still not wired and Linux binaries are unsigned. Release integrity uses checksums, attestations, npm provenance, and GitHub Actions provenance; see [install.md](install.md) and [security.md](security.md).
+Caveats: 1.0.0 is the first Rust-only release; the TypeScript CLI/oracle and old release workflow have been retired. macOS Developer ID signing/notarization is still not wired and Linux binaries are unsigned. Release integrity uses checksums, attestations, npm provenance, and GitHub Actions provenance; see [install.md](install.md) and [security.md](security.md).
 
 ## Other repository automation
 
 - No automated dependency bot: Dependabot is not configured; dependency updates remain manual and pinned so release dates and behavior stay controlled.
-- `lefthook.yml`: pre-commit `npx biome ci .` and `npx tsc --noEmit`.
+- `lefthook.yml`: pre-commit `npx biome ci .`.
 - Scripts used by CI/local: `scripts/check-exact-versions.mjs`, `scripts/check-engines.mjs`, `scripts/golden-parity.mjs`, `scripts/bench.mjs`, `scripts/eval-ai-cli.mjs`, `packaging/render-homebrew-formula.mjs`.
 
 ## Secrets
