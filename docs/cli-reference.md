@@ -2,7 +2,7 @@
 
 Two CLIs share the name `dodeploy` and contract version `1.0.0`:
 
-- **Rust (`rust/`, primary):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`.
+- **Rust (`rust/`, primary):** `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; Rust-only `generate` flags: `--interview`, `--spec`, `--preview`, `--protocol <name>`, `--fail-on-deferred`.
 - **TypeScript (`src/`, parity oracle; development/test only):** `analyze`, `generate`, `doctor`.
 
 Rust non-interview behavior matches the TypeScript golden corpus (78 cases). Where the two differ, this page marks it. See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
@@ -63,6 +63,7 @@ dodeploy generate [PATH] [OPTIONS]
 | `--spec <file\|->` | Rust only | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
 | `--preview` | Rust only | off | Render and return files in the result; do not create/write output directory. |
 | `--protocol <name>` | Rust only | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
+| `--fail-on-deferred` | Rust only | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`; result `status` still reports `deferred`. |
 | `--json` | both | off | One-line JSON envelope. On Rust, plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`; matches TS behavior. |
 
 ### Interview and non-interactive selection
@@ -77,7 +78,7 @@ dodeploy generate [PATH] [OPTIONS]
 
 - Default write: creates `--out` then writes all rendered files. If render produces any `error` diagnostic (for example duplicate labels after Terraform name sanitization), nothing is written and exit is 1.
 - `--preview` (Rust): returns `preview` map of filename → content and `files` list of filenames; `status` is `success` or `deferred`; does not create the directory. JSON `preview` is omitted on writes.
-- `status` is `deferred` when any generated file contains `TODO(dodeploy)`; exit remains 0. Otherwise `status` is `success`.
+- `status` is `deferred` when any generated file contains `TODO(dodeploy)`; exit remains 0 unless `--fail-on-deferred` is set, in which case exit is 1. Otherwise `status` is `success`.
 - Non-JSON output prints written/preview files, recommendations count, diagnostics, deferred items, and `Next: cd <out> && terraform init && terraform plan`.
 - Spec input requires `meta.name` in JSON; `--name` does not fill it. Defaults in spec: meta `region: us-east-1`, `source: compose`, `provider: aws`, `budget: balanced`; compute/datastores/storage empty; omitted network uses default VPC/CIDR values.
 
