@@ -73,6 +73,9 @@ enum Commands {
         /// render files and return them without writing to disk
         #[arg(long)]
         preview: bool,
+        /// exit non-zero when generated output still contains deferred TODO items
+        #[arg(long)]
+        fail_on_deferred: bool,
         /// machine protocol (ndjson)
         #[arg(long, value_name = "name")]
         protocol: Option<String>,
@@ -161,6 +164,7 @@ fn main() -> ExitCode {
             spec,
             preview,
             protocol,
+            fail_on_deferred,
             json,
         }) => run_generate(
             path.as_deref(),
@@ -172,6 +176,7 @@ fn main() -> ExitCode {
             spec.as_deref(),
             preview,
             protocol.as_deref(),
+            fail_on_deferred,
             json,
         ),
         Some(Commands::Capabilities { json: _ }) => {
@@ -354,6 +359,10 @@ fn emit_early_error(
     ExitCode::from(1)
 }
 
+fn deferred_fails(fail_on_deferred: bool, deferred: &[String]) -> bool {
+    fail_on_deferred && !deferred.is_empty()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_generate(
     path: Option<&str>,
@@ -365,6 +374,7 @@ fn run_generate(
     spec: Option<&str>,
     preview: bool,
     protocol: Option<&str>,
+    fail_on_deferred: bool,
     json: bool,
 ) -> ExitCode {
     let protocol_mode = protocol == Some("ndjson");
@@ -508,6 +518,7 @@ fn run_generate(
             recommendations,
             deferred,
         } => {
+            let fail_deferred = deferred_fails(fail_on_deferred, &deferred);
             if protocol_mode || json {
                 let status = if deferred.is_empty() {
                     CommandStatus::Success
@@ -530,7 +541,11 @@ fn run_generate(
                 } else {
                     println!("{}", result.to_json());
                 }
-                return ExitCode::SUCCESS;
+                return if fail_deferred {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                };
             }
             if let Some(preview_files) = preview_files {
                 println!("\nPreview: {} files (not written)", preview_files.len());
@@ -552,7 +567,14 @@ fn run_generate(
                         println!("  • {item}");
                     }
                 }
-                return ExitCode::SUCCESS;
+                if fail_deferred {
+                    eprintln!("\nDeferred items remain (--fail-on-deferred).");
+                }
+                return if fail_deferred {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                };
             }
             println!("\nWritten {} files to {out}/", files_written.len());
             for file in &files_written {
@@ -572,6 +594,10 @@ fn run_generate(
                     println!("  • {item}");
                 }
                 println!("\nReview the TODO items before running terraform apply.");
+            }
+            if fail_deferred {
+                eprintln!("\nDeferred items remain (--fail-on-deferred).");
+                return ExitCode::from(1);
             }
             println!("\nNext: cd {out} && terraform init && terraform plan");
             ExitCode::SUCCESS
@@ -631,5 +657,19 @@ fn run_doctor_cli(path: Option<&str>, json: bool) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fail_on_deferred_only_fails_when_deferred_items_exist() {
+        let none: &[String] = &[];
+        let some = vec!["// TODO(dodeploy)".to_string()];
+        assert!(!deferred_fails(false, &some));
+        assert!(!deferred_fails(true, none));
+        assert!(deferred_fails(true, &some));
     }
 }

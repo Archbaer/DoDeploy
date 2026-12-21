@@ -101,7 +101,7 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 
 ## TypeScript oracle and parity
 
-The TypeScript CLI is still present in `src/` as the parity oracle. Its `--json` outputs and generated Terraform files form `tests/golden/cases.json` (78 cases); both TS and Rust runners compare stdout, stderr, exit code, and output trees byte-for-byte (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked`, release build, and the Rust golden runner. The Rust suite has 111 tests.
+The TypeScript CLI is still present in `src/` as the parity oracle. Its `--json` outputs and generated Terraform files form `tests/golden/cases.json` (78 cases); both TS and Rust runners compare stdout, stderr, exit code, and output trees byte-for-byte (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked`, release build, and the Rust golden runner. The Rust suite has 112 tests.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 

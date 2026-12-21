@@ -8,7 +8,7 @@ DoDeploy has four main verification layers: TypeScript unit/integration tests, R
 | --- | --- | --- |
 | TypeScript Vitest | `npm test` / `npm run test:coverage` | All `tests/**/*.test.ts` except `tests/terraform/**`: Compose parsing/validation/normalization/ports/edge cases, IR schema, provider rules, renderers, HCL escaping/alignment, deferred comments, interview parity/drivers, CLI text/JSON/PTY/interview, doctor, write behavior, scenarios catalog, Terraform config unit checks. Coverage thresholds 80% for statements/branches/functions/lines on `src/**` excluding `src/bin.ts`, `src/cli.ts`, and `src/**/index.ts`. |
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.ts` via `vitest.terraform.config.ts`; Terraform 1.9.8 required (CI also verifies Python 3 availability). |
-| Rust tests | `cd rust && cargo test --locked` | 111 tests currently, embedded in modules (compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
+| Rust tests | `cd rust && cargo test --locked` | 112 tests currently, embedded in modules (compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
 | Golden parity | `npm run test:golden` / `npm run test:golden:rust` | 78 cases shared between TS and Rust; exact stdout, stderr, exit status, and generated files. |
 | Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome, `tsc --noEmit`, Vitest coverage, build. CI adds CLI smoke and `audit-ci --high`. |
 | Benchmark (optional) | `npm run bench` / `node scripts/bench.mjs --runner rust` | Startup and small-fixture generation latency; not a CI gate. |
@@ -78,7 +78,7 @@ node scripts/golden-parity.mjs --runner ts --update
 
 ## Rust tests
 
-`cargo test --locked` currently lists 111 tests. They cover:
+`cargo test --locked` currently lists 112 tests. They cover:
 
 - Compose normalization fixtures and edge cases (ports, profiles/anchors, volumes, env shapes, invalid IR, healthcheck, version defaults).
 - Provider recommendations/render behavior for AWS/GCP/Azure, deferred TODO escaping, database version mapping.

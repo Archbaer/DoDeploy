@@ -51,7 +51,7 @@ A `lefthook.yml` pre-commit hook runs `npx biome ci .` and `npx tsc --noEmit` wh
 cd rust
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked            # currently 111 tests
+cargo test --locked            # currently 112 tests
 cargo build --release --locked
 cargo deny check advisories bans sources licenses   # if cargo-deny is installed
 ```
