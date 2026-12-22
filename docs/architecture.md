@@ -42,8 +42,8 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 | Result envelope / diagnostics | `rust/src/result.rs` |
 | Compose parse / validate / normalize | `rust/src/compose/` modules |
 | ProjectIR schema and network derivation | `rust/src/ir.rs` |
-| Recommendation rules | `recommendations()` in `rust/src/providers/*.rs` |
-| Renderers / HCL helpers | `rust/src/providers/*.rs`, `rust/src/hcl.rs` |
+| Recommendation rules | `recommendations()` in `rust/src/providers/{aws/*,gcp,azure}.rs` |
+| Renderers / HCL helpers | `rust/src/providers/{aws/*,gcp,azure}.rs`, `rust/src/hcl.rs` |
 | Fileset write | `rust/src/write.rs` |
 | Generate orchestration | `rust/src/generate.rs` |
 | Interview catalog / drivers | `rust/src/interview/*.rs` |
