@@ -138,6 +138,9 @@ jobs:
       - name: Golden parity (Rust runner)
         run: node scripts/golden-parity.mjs --runner rust
 
+      - name: Benchmark smoke (Rust runner)
+        run: node scripts/bench.mjs --runner rust --runs 3 --json
+
   rust-security:
     name: Rust · Security & licenses
     runs-on: ubuntu-latest

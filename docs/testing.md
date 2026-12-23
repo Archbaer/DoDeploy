@@ -11,7 +11,7 @@ DoDeploy has four main verification layers: TypeScript unit/integration tests, R
 | Rust tests | `cd rust && cargo test --locked` | 112 tests currently, embedded in modules (compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` and builds release `--locked`. |
 | Golden parity | `npm run test:golden` / `npm run test:golden:rust` | 78 cases shared between TS and Rust; exact stdout, stderr, exit status, and generated files. |
 | Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome, `tsc --noEmit`, Vitest coverage, build. CI adds CLI smoke and `audit-ci --high`. |
-| Benchmark (optional) | `npm run bench` / `node scripts/bench.mjs --runner rust` | Startup and small-fixture generation latency; not a CI gate. |
+| Benchmark (optional) | `npm run bench` / `node scripts/bench.mjs --runner rust` | Startup and small-fixture generation latency; Rust CI runs an informational 3-run smoke check, no threshold gate. |
 
 ## TypeScript tests
 
@@ -89,7 +89,7 @@ Rust CI also checks formatting and warnings, builds the release binary, and runs
 
 ## Benchmark script
 
-`scripts/bench.mjs` measures two workloads: `dodeploy --version` startup and `generate tests/compose/fixtures/frontend-api-db.yaml --provider aws --budget balanced --name bench --no-interview --out <temp>`. It runs one warmup plus N runs (default 10), reports min/median/p95 in ms, supports `--runner ts|rust`, `--rust-bin`, `--runs`, `--json`. TS requires `npm run build` (`dist/bin.js`); Rust requires `cargo build --release --locked`. No benchmark numbers or thresholds are baked into docs or CI; measure on your machine.
+`scripts/bench.mjs` measures two workloads: `dodeploy --version` startup and `generate tests/compose/fixtures/frontend-api-db.yaml --provider aws --budget balanced --name bench --no-interview --out <temp>`. It runs one warmup plus N runs (default 10), reports min/median/p95 in ms, supports `--runner ts|rust`, `--rust-bin`, `--runs`, `--json`. TS requires `npm run build` (`dist/bin.js`); Rust requires `cargo build --release --locked`. CI runs a 3-run Rust smoke check (`--json`, informational only); no benchmark numbers or thresholds are baked in; measure on your machine.
 
 ## Gaps and rules of thumb
 
