@@ -20,7 +20,7 @@ Current state: the Rust CLI in `rust/` is the implementation; package version is
 | Local-only boundary, secret handling, supply chain | [security.md](security.md) |
 | GitHub Actions jobs and release workflows | [ci.md](ci.md) |
 
-## Existing design notes
+## Historical design notes
 
 - [Rust rewrite plan](rust-rewrite-plan.md) — phase structure and agent-first design rationale; do not treat its phase status as current unless it matches the repository.
 - [CLI/interview/Terraform evaluation plan](ai-cli-evaluation.md) — historical requirements and scenario catalog planning.

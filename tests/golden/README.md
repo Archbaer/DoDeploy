@@ -1,8 +1,8 @@
 # Golden output parity
 
-Golden fixtures are frozen, reviewed snapshots of the TypeScript CLI (`--json`
-contract and generated Terraform files). They are the shared parity corpus for
-the TypeScript and Rust CLIs.
+Golden fixtures are frozen, reviewed snapshots of the DoDeploy CLI (`--json`
+contract and generated Terraform files). They were captured from the retired
+TypeScript CLI and now form the frozen regression corpus for the Rust CLI.
 
 Each case in `cases.json` records `id` and `args`. Paths are relative to the
 repository root. Cases containing `{out}` run against a fresh temporary output
@@ -39,31 +39,22 @@ unreadable/unwritable failures need special filesystem setup outside the
 manifest, and malformed YAML is already covered by `analyze-bad-yaml`
 (avoiding a second parser-prose normalization).
 
-Run checks (never modifies goldens):
+Run checks:
 
 ```sh
-node scripts/golden-parity.mjs --runner ts
-node scripts/golden-parity.mjs --runner ts --filter analyze-
-node scripts/golden-parity.mjs --runner rust --rust-bin rust/target/release/dodeploy
+node scripts/golden-parity.mjs
+node scripts/golden-parity.mjs --filter analyze-
+node scripts/golden-parity.mjs --rust-bin rust/target/release/dodeploy
 ```
 
-Update baselines only as an explicit maintainer action after reviewing the
-diff:
+Snapshots are frozen reviewed behavior. CI runs checks only and never
+auto-blesses goldens; `--update` was removed with the TypeScript oracle.
 
-```sh
-node scripts/golden-parity.mjs --runner ts --update
-```
-
-`--update` is refused for the Rust runner. CI runs checks only and never
-auto-blesses goldens. Both runners compare against the same corpus and the same
-golden tree.
-
-Intentional parity differences are excluded from this corpus: environment- and
-runtime-dependent `doctor` checks (including Terraform availability), help,
-banner, version, and interactive TTY behavior.
+Intentional exclusions: environment- and runtime-dependent `doctor` checks
+(including Terraform availability), help, banner, version, and interactive TTY
+behavior.
 
 One documented normalization applies to `analyze-bad-yaml`: YAML parser prose
-after the `invalid YAML: ` prefix differs between the TS (`yaml`) and Rust
-(`yaml_serde`) libraries, so the comparator normalizes only that diagnostic
-message while still requiring identical code, stage, severity, status, and exit
-code. Every other field and case is compared byte-for-byte.
+after the `invalid YAML: ` prefix is normalized while still requiring identical
+code, stage, severity, status, and exit code. Every other field and case is
+compared byte-for-byte.

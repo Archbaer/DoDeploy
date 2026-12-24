@@ -1,6 +1,6 @@
 # DoDeploy CLI, Interview, and Terraform Verification Plan
 
-**Status:** Draft, uncommitted. Updated 2026-10-10. This document is the requested plan; implementation and CI changes have not been made.
+**Status:** Historical design note from the retired TypeScript implementation (updated 2026-10-10). The TypeScript CLI, its tests, and `src/` paths were removed in the Rust 0.5.0 cutover; current implementation is `rust/`. `scripts/eval-ai-cli.mjs` now invokes the Rust binary and remains an unwired manual helper.
 
 > **For implementation:** Follow the tasks in order using the executing-plans skill. Check off steps only after their acceptance checks pass. Do not commit this document or other changes without a later instruction authorizing commits.
 
@@ -45,7 +45,7 @@
 | `tests/render/terraform-validate.test.ts` | Small IR-based matrix; entire suite skips when Terraform is missing | Expand and make strict CI runs fail rather than skip |
 | `tests/render/semantic-terraform.test.ts` | Useful Compose semantics tests; Terraform calls are conditional | Separate always-on semantic checks from explicit Terraform integration checks |
 | `.github/workflows/ci.yml` | Already installs Terraform 1.9.8 before coverage tests | Add an independently visible, mandatory provider matrix and execution accounting |
-| `scripts/eval-ai-cli.mjs` | One Compose fixture, three providers, timings and counts; no correctness or model comparison | Keep as smoke entry point; report assertions and validation status, not just exit codes |
+| `scripts/eval-ai-cli.mjs` | Manual Rust-CLI smoke helper: one Compose fixture, three providers, timings and counts; not wired into npm scripts/CI | Keep as optional smoke entry point; report assertions and validation status, not just exit codes |
 
 AWS EC2-box and App Runner renderers already exist and can add `ec2.tf` and
 `apprunner.tf`. Tests must not assume every output contains exactly six files.
@@ -57,7 +57,7 @@ implemented EC2-box target with complete stateful VM support.
 These probes used the actual CLI in a PTY, not only the ScriptedDriver.
 
 1. **AWS no-file web + PostgreSQL**
-   - Command: `node --import tsx src/bin.ts generate --name eval-web --provider aws --budget production --out <temporary-directory>`.
+   - Command: `rust/target/release/dodeploy generate --name eval-web --provider aws --budget production --out <temporary-directory>`.
    - Answers: `us-east-1`, containers, service `api`, web, ECS Fargate, database yes, PostgreSQL, object storage no.
    - Exit 0; six files; ECS service and RDS instance present.
    - The interview asked for neither an image nor ports. Output used `var.api_image`; there was no ALB listener or service-to-database ingress rule.
@@ -65,7 +65,7 @@ These probes used the actual CLI in a PTY, not only the ScriptedDriver.
    - Reproducing that Compose stack is currently impossible through the no-file interview: no second datastore, port, or dependency questions exist.
 
 2. **GCP no-file worker + both object storage kinds**
-   - Command: `node --import tsx src/bin.ts generate --name eval-gcp-worker --budget balanced --out <temporary-directory>`.
+   - Command: `rust/target/release/dodeploy generate --name eval-gcp-worker --budget balanced --out <temporary-directory>`.
    - Answers: Google Cloud, `europe-west1`, containers, service `worker`, worker, database no, storage yes, both.
    - Provider prompt worked, but region initially displayed AWS's `us-east-1`; the probe replaced it.
    - Exit 0; a Cloud Run job and two storage buckets were generated; image remained deferred.
@@ -527,7 +527,7 @@ All steps below are future work. The current change is only this plan.
 
 ### Task 1: Catalog and meaningful local assertions
 
-**Files:** Create `tests/scenarios/catalog.ts`, `tests/scenarios/catalog.test.ts`,
+**Files:** Create `tests/scenarios/catalog.mjs`,
 new fixtures listed above, and `tests/render/scenario-semantics.test.ts`.
 Modify `src/providers/types.ts` to export `ProviderId = CloudProvider["id"]`
 for later catalog, validation, and interview interfaces.
@@ -549,8 +549,8 @@ Export `scenarios: readonly Scenario[]` and
 ### Task 2: Strict Terraform helper, expanded suites, and CI gate
 
 **Files:** Create `tests/helpers/terraform.ts`,
-`tests/terraform/scenarios.test.ts`, `tests/terraform/harness-failures.test.ts`,
-`tests/terraform/mock-plan.test.ts`, `tests/terraform/locks/<provider>/.terraform.lock.hcl`,
+`tests/terraform/scenarios.test.mjs`, `tests/terraform/harness-failures.test.mjs`,
+`tests/terraform/mock-plan.test.mjs`, `tests/terraform/locks/<provider>/.terraform.lock.hcl`,
 `tests/terraform/contracts/<provider>/*.tftest.hcl`, and `vitest.terraform.config.ts`.
 Modify `vitest.config.ts`, `package.json`, `.github/workflows/ci.yml`,
 and the two existing mixed Terraform suites.
@@ -658,7 +658,7 @@ normalize ANSI only for assertions, and preserve a sanitized raw transcript for 
 `evals/ai-cli/README.md`, and a separate model experiment runner only after model access is configured.
 
 - [ ] Retain a small smoke command, but consume catalog cases and include assertion results, stderr, timeouts, diagnostics, and validation-layer status.
-- [ ] If the MJS runner imports the TypeScript catalog, document and use `node --import tsx scripts/eval-ai-cli.mjs`; do not assume Node 22.12 can load arbitrary TypeScript directly.
+- [ ] Runner uses the Rust binary and plain Node ESM; if it later imports catalog modules, import `.mjs` directly (no `tsx`).
 - [ ] Make failed assertions nonzero even when the CLI exited 0.
 - [ ] Record cold setup separately from warm CLI timings; use 10 measured runs after warmup for timing-only samples.
 - [ ] Add controlled model experiments specified below.

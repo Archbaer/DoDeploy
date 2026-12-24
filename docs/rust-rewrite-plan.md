@@ -1,6 +1,6 @@
 # DoDeploy Rust Rewrite Plan
 
-**Status:** Draft, uncommitted. Written 2026-12-15.
+**Status:** Historical plan (written 2026-12-15). The TypeScript oracle has been retired and Rust is the sole implementation; next release version is 0.5.0 (not 1.0.0), while `schemaVersion` remains `1.0`.
 **Goal:** Replace the TypeScript CLI with one fast, low-overhead Rust binary whose primary interfaces are the human terminal, the `dodeploy` CLI, JSON/NDJSON, and MCP. Preserve current generation correctness while making the tool first-class for LLM agents.
 
 ## 1. Principles
@@ -221,7 +221,7 @@ Keep the TypeScript CLI as an oracle during the port. No big-bang replacement.
 | 5. Agent surface | `--spec`, `--preview`, `capabilities`, `schema`, NDJSON interview protocol, `mcp`, verbosity/explain. | Protocol schema tests, MCP contract tests, agent guide examples tested. |
 | 6. Interview + options | Catalog-driven explanatory interview; expanded options as vertical slices with capability gating. | Question catalog tests; JSONL/TTY/MCP parity; new option Terraform tests. |
 | 7. Distribution | Release matrix, checksums/signing, curl installer, Homebrew tap, npm wrapper, docs. | Fresh macOS/Linux install tests pass via brew, curl, npm, cargo. |
-| 8. Cutover | Remove TS oracle, simplify CI, archive old docs/plan, release 1.0. | All golden/CI/Terraform/install/docs checks green; no Node requirement. |
+| 8. Cutover | Remove TS oracle, simplify CI, archive old docs/plan, release 0.5. | All golden/CI/Terraform/install/docs checks green; no Node requirement. |
 
 PRs should be small and phase-scoped. Keep existing TS CI while migration runs; add Rust fmt/clippy/test/build/golden jobs. Parity job builds both CLIs and diffs outputs. Terraform verification runs against Rust output once Phase 3 begins.
 
@@ -335,7 +335,7 @@ Docs examples are tested or generated from real CLI/schema output where practica
 ## 10. Open decisions before coding
 
 1. Rust MSRV/toolchain pin and whether Windows is deferred.
-2. Exact version cutover (`0.4.0` vs `1.0.0`) and whether `schemaVersion` bumps for additive agent fields.
+2. Version cutover decided: `0.5.0` (not `1.0.0`); `schemaVersion` remains `1.0`.
 3. Whether npm wrapper remains supported long-term or is deprecated after curl/brew adoption.
 4. MCP tool naming/stability and whether interview sessions live in MCP or only in CLI JSONL.
 5. First expanded-option slice priority (sizing vs networking vs storage).

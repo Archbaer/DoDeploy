@@ -66,7 +66,7 @@ Common deferred categories:
 | Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get section warnings + TODO in `data.tf`. Azure Postgres/MySQL emits a leading TODO for firewall/VNet/private DNS wiring. |
 | Service discovery / secrets / registries | Recommendation-only in several providers; no resources emitted. |
 
-TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; tests assert secret values are not printed (`tests/render/deferred-comments.test.ts`).
+TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`).
 
 ## Safety defaults in output
 
