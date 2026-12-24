@@ -46,7 +46,7 @@ Each build job packages a tarball `dodeploy-v<version>-<target>.tar.gz` containi
 - Downloads all build artifacts into `dist/`, verifies all four expected assets exist, generates `SHA256SUMS` (`sha256sum dodeploy-v<version>-*.tar.gz`).
 - Renders `dist/dodeploy.rb` with `node packaging/render-homebrew-formula.mjs --version <version> --checksums dist/SHA256SUMS --output dist/dodeploy.rb`.
 - Creates the GitHub Release if absent (`gh release create <tag> --target <sha> --generate-notes`) and uploads tarballs, `SHA256SUMS`, `dodeploy.rb` with `--clobber`.
-- Stages the four platform binaries under `vendor/<target>/dodeploy`, publishes the npm wrapper package `@archbaer/dodeploy@<version>` to npmjs (`--provenance --access public`, skips existing) and GitHub Packages (skips existing). Independent npm, GitHub Packages, and Homebrew steps run after a prior step failure unless the job is cancelled.
+- Stages the four platform binaries under `vendor/<target>/dodeploy`, publishes the npm wrapper package `@archbaer/dodeploy@<version>` to npmjs (`--provenance --access public`, skips existing) and GitHub Packages (skips existing). Independent npm, GitHub Packages, and Homebrew steps run after a prior step failure unless the job is cancelled. npmjs publishing authenticates with npm Trusted Publishing over GitHub OIDC (`id-token: write`); no long-lived `NPM_TOKEN` is used.
 - Optional Homebrew tap update: if secret `HOMEBREW_TAP_TOKEN` is set, creates/updates `Formula/dodeploy.rb` in `Archbaer/homebrew-tap` on `main` (skips if content already identical). If unset, logs that the tap update is skipped; the formula remains on the release and tap can be updated manually.
 
 Caveats: the 0.5.0 line is the first Rust-only release (existing `v1.0.0` tag/Release deprecated); the TypeScript CLI/oracle and old release workflow have been retired. npm `latest` remains 0.3.2 until the 0.5.0 wrapper publishes. macOS Developer ID signing/notarization is still not wired and Linux binaries are unsigned. Release integrity uses checksums, attestations, npm provenance, and GitHub Actions provenance; see [install.md](install.md) and [security.md](security.md).
@@ -61,8 +61,8 @@ Caveats: the 0.5.0 line is the first Rust-only release (existing `v1.0.0` tag/Re
 
 | Secret / token | Used by | Notes |
 | --- | --- | --- |
-| `NPM_TOKEN` | `release-rust.yml` | npm wrapper publish auth (`--provenance`). |
 | `HOMEBREW_TAP_TOKEN` | `release-rust.yml` | Optional; contents write to `Archbaer/homebrew-tap`. Skips tap update when absent. |
-| `github.token` | both release workflows | Automatic scoped token; contents write only on publish/release jobs. |
+| `github.token` | `release-rust.yml` | Automatic scoped token for GitHub Release and GitHub Packages; contents/packages write only on publish/release jobs. |
 
-No workflow prints secret values. Keep `HOMEBREW_TAP_TOKEN` minimal-scope and rotate `NPM_TOKEN` as needed.
+npmjs publishing uses npm Trusted Publishing over GitHub OIDC (`id-token: write`) configured on the npm package; no `NPM_TOKEN` repository secret is required. No workflow prints secret values. Keep `HOMEBREW_TAP_TOKEN` minimal-scope and revoke any legacy npm tokens after verifying trusted publishing.
+
