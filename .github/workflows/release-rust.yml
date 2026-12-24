@@ -263,7 +263,11 @@ jobs:
 
       - name: Publish npm wrapper
         env:
-          NPM_CONFIG_LOGLEVEL: verbose
+          # npm Trusted Publishing (OIDC) is attempted first by npm CLI. To work
+          # around npm/cli#9969 for repositories created after 2026-07-15
+          # (immutable GitHub OIDC subject claims), an optional package-scoped
+          # NPM_TOKEN with Bypass 2FA can be supplied as fallback.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail

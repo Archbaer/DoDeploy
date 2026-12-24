@@ -70,7 +70,7 @@ Caveats:
 
 - Checksums and tarballs come from the same release origin (GitHub); use GitHub artifact attestations/provenance verification for stronger supply-chain assurance. TLS/GitHub account security is part of the trust boundary.
 - **macOS Developer ID signing and notarization are not wired.** Linux binaries are unsigned. Expect Gatekeeper friction on macOS until conditional signing steps and secrets are added.
-- Rust release assets are published through the release workflow; the existing `v1.0.0` tag/Release is deprecated and `v0.5.0` is the next supported release. Homebrew tap publication still depends on the tap repo/secret or manual formula copy. Do not claim Apple signing/notarization.
+- Rust release assets are published through the release workflow (`v0.5.0` GitHub Release assets are live). Homebrew tap publication still depends on the tap repo/secret or manual formula copy. Do not claim Apple signing/notarization.
 
 ## Invariants to preserve when changing code
 
@@ -80,7 +80,7 @@ Caveats:
 4. Object storage/private DB defaults remain private unless the user explicitly opts into public ingress; public exposure stays visible in generated HCL.
 5. Generated HCL changes must pass strict Terraform fmt/init/validate/mock-plan verification and golden parity for both runners.
 6. Release/install changes must keep checksum verification, no `sudo`, minimal workflow permissions, and no secret leakage.
-7. Do not claim macOS signing, notarization, or Homebrew tap publication unless the corresponding secrets/steps/assets exist; `v0.5.0` is the next supported Rust release (existing `v1.0.0` is deprecated).
+7. Do not claim macOS signing, notarization, or Homebrew tap publication unless the corresponding secrets/steps/assets exist; `v0.5.0` is the current Rust release.
 
 ## Known limitations
 
