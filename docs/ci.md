@@ -20,7 +20,7 @@ Provider plugin cache key uses `hashFiles('tests/terraform/locks/**')` (director
 
 ### `release-rust.yml` — Rust release and npm wrapper (primary distribution)
 
-Triggers: pushes of tags matching `v*`, or `workflow_dispatch` with optional `tag` input (for example `v1.0.0`). `permissions: contents: read` at workflow level.
+Triggers: pushes of tags matching `v*`, or `workflow_dispatch` with optional `tag` input (for example `v0.5.0`). `permissions: contents: read` at workflow level.
 
 `prepare` job:
 
@@ -48,7 +48,7 @@ Each build job packages a tarball `dodeploy-v<version>-<target>.tar.gz` containi
 - Stages the four platform binaries under `vendor/<target>/dodeploy`, publishes the npm wrapper package `@archbaer/dodeploy@<version>` to npmjs (`--provenance --access public`, skips existing) and GitHub Packages (skips existing). Independent npm, GitHub Packages, and Homebrew steps run after a prior step failure unless the job is cancelled.
 - Optional Homebrew tap update: if secret `HOMEBREW_TAP_TOKEN` is set, creates/updates `Formula/dodeploy.rb` in `Archbaer/homebrew-tap` on `main` (skips if content already identical). If unset, logs that the tap update is skipped; the formula remains on the release and tap can be updated manually.
 
-Caveats: 1.0.0 is the first Rust-only release; the TypeScript CLI/oracle and old release workflow have been retired. macOS Developer ID signing/notarization is still not wired and Linux binaries are unsigned. Release integrity uses checksums, attestations, npm provenance, and GitHub Actions provenance; see [install.md](install.md) and [security.md](security.md).
+Caveats: the 0.5.0 line is the first Rust-only release (existing `v1.0.0` tag/Release deprecated); the TypeScript CLI/oracle and old release workflow have been retired. npm `latest` remains 0.3.2 until the 0.5.0 wrapper publishes. macOS Developer ID signing/notarization is still not wired and Linux binaries are unsigned. Release integrity uses checksums, attestations, npm provenance, and GitHub Actions provenance; see [install.md](install.md) and [security.md](security.md).
 
 ## Other repository automation
 

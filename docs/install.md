@@ -1,13 +1,13 @@
 # Install
 
-DoDeploy 1.0.0 is distributed as the Rust CLI. Install with Homebrew, the POSIX installer, the npm wrapper, or from source.
+DoDeploy 0.5.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. npm `latest` is still the old `0.3.2` TypeScript CLI until the 0.5.0 wrapper publishes; the existing `v1.0.0` GitHub tag/Release is deprecated and will be superseded by `v0.5.0`.
 
 | Channel | Command / artifact |
 | --- | --- |
 | Homebrew | `brew tap archbaer/tap && brew install dodeploy` |
 | Curl installer | `curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh \| sh` |
 | npm wrapper | `npx @archbaer/dodeploy@latest` or `npm install -g @archbaer/dodeploy` |
-| GitHub Release assets | `dodeploy-v1.0.0-<target>.tar.gz`, `SHA256SUMS`, `dodeploy.rb` on tag `v1.0.0` |
+| GitHub Release assets | `dodeploy-v0.5.0-<target>.tar.gz`, `SHA256SUMS`, `dodeploy.rb` on tag `v0.5.0` (0.5.0 publish pending; `v1.0.0` deprecated) |
 | Source | `cargo build --release --locked` in `rust/` |
 
 The npm package bundles native binaries for macOS arm64/x86_64 and Linux x64/arm64 (musl); the JS entrypoint only selects and executes the platform binary. No Node runtime is used by the `dodeploy` binary itself.
@@ -34,7 +34,7 @@ Pass options through `sh -s --` when piping:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh \
-  | sh -s -- --version 1.0.0 --dir "$HOME/bin" --no-modify-path
+  | sh -s -- --version 0.5.0 --dir "$HOME/bin" --no-modify-path
 ```
 
 | Option | Environment | Effect |
@@ -49,6 +49,8 @@ The script requires `curl`, `tar`, and one of `sha256sum`, `shasum`, or `openssl
 
 ## npm wrapper
 
+Until 0.5.0 publishes, `@latest` resolves to the old TypeScript package `0.3.2`.
+
 ```bash
 npx @archbaer/dodeploy@latest doctor docker-compose.yaml
 npx @archbaer/dodeploy@latest analyze docker-compose.yaml --provider aws
@@ -62,7 +64,7 @@ npm install -g @archbaer/dodeploy
 dodeploy --version
 ```
 
-The published package `@archbaer/dodeploy@1.0.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. Publishers publish the wrapper to npmjs and GitHub Packages with provenance. The old TypeScript 0.3.2 package remains addressable as `@archbaer/dodeploy@0.3.2` but is no longer `latest`.
+The Rust wrapper package `@archbaer/dodeploy@0.5.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. Publishing to npmjs and GitHub Packages with provenance is pending a refreshed npm token; npm `latest` is currently `@archbaer/dodeploy@0.3.2` (old TypeScript CLI).
 
 ## Rust from source
 

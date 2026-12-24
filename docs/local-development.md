@@ -1,6 +1,6 @@
 # Local development
 
-DoDeploy 1.0.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite.
+DoDeploy 0.5.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite.
 
 ## Prerequisites
 
@@ -97,4 +97,4 @@ The script measures `--version` startup and small-fixture `generate` (temp outpu
 - npm dependency versions are exact; changing one requires updating `package-lock.json` and passing `check:versions`/`check:engines`.
 - If output JSON or generated HCL changes intentionally, update goldens only after reviewing exact diffs and keep the Rust golden runner passing.
 - Keep changes local-only: no cloud SDK/HTTP calls, no auto-provisioning, and no secrets in generated env blocks or fixtures beyond synthetic test sentinels.
-- Do not edit `docs/rust-rewrite-plan.md` during feature work; release cutover is complete for 1.0.0, while macOS signing/notarization and optional Homebrew tap automation remain caveats.
+- Do not edit `docs/rust-rewrite-plan.md` during feature work; the Rust cutover targets version 0.5.0 (not 1.0.0), while macOS signing/notarization and optional Homebrew tap automation remain caveats.

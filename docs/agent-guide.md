@@ -37,7 +37,7 @@ rust/target/release/dodeploy capabilities --json
 {
   "schemaVersion": "1.0",
   "command": "capabilities",
-  "version": "1.0.0",
+  "version": "0.5.0",
   "providers": [
     {"id": "aws", "targets": ["fargate", "apprunner", "ec2"]},
     {"id": "gcp", "targets": []},
@@ -220,7 +220,7 @@ The run finishes with a result event (schema identical to the CLI envelope, with
 rust/target/release/dodeploy mcp
 ```
 
-Synchronous stdio server, one newline-delimited JSON-RPC 2.0 message per line in and out. Notifications receive no response. Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`. Supported protocol version is `2024-11-05`; `initialize` returns the requested version when supported, otherwise returns `2024-11-05`, rejects non-string `protocolVersion` with JSON-RPC `-32602`, and advertises `capabilities: {tools: {}, resources: {}}`, `serverInfo: {name: "dodeploy", version: "1.0.0"}`.
+Synchronous stdio server, one newline-delimited JSON-RPC 2.0 message per line in and out. Notifications receive no response. Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`. Supported protocol version is `2024-11-05`; `initialize` returns the requested version when supported, otherwise returns `2024-11-05`, rejects non-string `protocolVersion` with JSON-RPC `-32602`, and advertises `capabilities: {tools: {}, resources: {}}`, `serverInfo: {name: "dodeploy", version: "0.5.0"}`.
 
 Initialize request:
 
@@ -237,7 +237,7 @@ Response (actual shape):
   "result": {
     "protocolVersion": "2024-11-05",
     "capabilities": {"tools": {}, "resources": {}},
-    "serverInfo": {"name": "dodeploy", "version": "1.0.0"}
+    "serverInfo": {"name": "dodeploy", "version": "0.5.0"}
   }
 }
 ```
@@ -273,7 +273,7 @@ Response text field contains the manifest:
     "content": [
       {
         "type": "text",
-        "text": "{\"schemaVersion\":\"1.0\",\"command\":\"capabilities\",\"version\":\"1.0.0\",\"providers\":[{\"id\":\"aws\",\"targets\":[\"fargate\",\"apprunner\",\"ec2\"]},{\"id\":\"gcp\",\"targets\":[]},{\"id\":\"azure\",\"targets\":[]}],\"budgets\":[\"cheapest\",\"balanced\",\"production\"],\"commands\":[\"analyze\",\"generate\",\"doctor\",\"capabilities\",\"mcp\"]}"
+        "text": "{\"schemaVersion\":\"1.0\",\"command\":\"capabilities\",\"version\":\"0.5.0\",\"providers\":[{\"id\":\"aws\",\"targets\":[\"fargate\",\"apprunner\",\"ec2\"]},{\"id\":\"gcp\",\"targets\":[]},{\"id\":\"azure\",\"targets\":[]}],\"budgets\":[\"cheapest\",\"balanced\",\"production\"],\"commands\":[\"analyze\",\"generate\",\"doctor\",\"capabilities\",\"mcp\"]}"
       }
     ]
   }
@@ -328,4 +328,4 @@ Resource list contains only `dodeploy://capabilities` (`name: "capabilities"`, `
 - Treat generated output as code to review. Do not run `terraform apply` without human approval and a reviewed plan.
 - Never place secret values in a spec's `env` if you plan to share the spec or preview. Secret-named env keys are omitted from generated env blocks and replaced with TODOs, but non-secret env values are inlined into HCL, and preview/JSON results can contain them. Use `secrets` for key names only and wire real values externally.
 - Respect `TODO(dodeploy)` comments, `deferred` entries, and non-error `diagnostics` (warnings/info). A `status: "success"` does not mean every runtime detail is implemented.
-- Rust is the primary implementation and 1.0.0 distribution; TS remains the parity oracle. See [install.md](install.md) for release assets and Homebrew tap setup.
+- Rust is the implementation and 0.5.0 release distribution; TypeScript oracle is retired. npm `latest` remains `0.3.2` until the 0.5.0 wrapper publishes. See [install.md](install.md) for release assets and Homebrew tap setup.

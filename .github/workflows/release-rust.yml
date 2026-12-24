@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (for example v1.0.0). Must match rust/Cargo.toml."
+        description: "Release tag to build (for example v0.5.0). Must match rust/Cargo.toml."
         required: false
         type: string
 

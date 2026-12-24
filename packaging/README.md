@@ -2,7 +2,7 @@
 
 ## Release assets
 
-Every release publishes files under tag `v<version>` (for example `v1.0.0`) where `<version>` is `rust/Cargo.toml` version:
+Every release publishes files under tag `v<version>` (for example `v0.5.0`) where `<version>` is `rust/Cargo.toml` version:
 
 | Target | Asset |
 | --- | --- |

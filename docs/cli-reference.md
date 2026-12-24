@@ -1,6 +1,6 @@
 # CLI reference
 
-The Rust CLI (`rust/`) implements contract version `1.0.0`:
+The Rust CLI (`rust/`) implements package version `0.5.0` and JSON `schemaVersion: "1.0"`:
 
 - `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; `generate` flags include `--interview`, `--spec`, `--preview`, `--protocol <name>`, and `--fail-on-deferred`.
 
@@ -19,7 +19,7 @@ Commands:
   mcp           Run a synchronous MCP server over stdio (newline-delimited JSON-RPC 2.0)
 ```
 
-No subcommand prints help. `--help` exits 0. `--version` prints `dodeploy 1.0.0`.
+No subcommand prints help. `--help` exits 0. `--version` prints `dodeploy 0.5.0`.
 
 Parse/usage errors exit `1` (not `2`). With `--json` on `analyze`/`generate`/`doctor` (or `capabilities`), malformed usage is returned as a one-line JSON envelope with diagnostic `cli.usage_error`, stage `cli`; without `--json` it prints to stderr. With `--protocol ndjson`, usage errors are emitted as a protocol `result` event.
 
@@ -92,7 +92,7 @@ Checks:
 | Check id | Critical? | Behavior |
 | --- | --- | --- |
 | `terraform` | no | Runs `terraform version`; missing Terraform is advisory and does not fail exit. |
-| `runtime` (Rust) / `node` (TS) | no | Reports CLI version/platform (Rust) or Node runtime (TS). |
+| `runtime` | no | Reports CLI version and platform. |
 | `compose` | yes | If `PATH` is given, reads and normalizes it. Missing/unreadable/invalid Compose fails exit 1. Success detail includes service/ datastore count. |
 
 JSON envelope sets `checks` to the array and `status: "error"` when a critical check fails; exit 1 only for critical failures. Without `PATH`, only Terraform and runtime checks run.
@@ -110,7 +110,7 @@ dodeploy capabilities [--json]
 Prints the capability manifest as one-line JSON; `--json` is accepted and makes no difference because the manifest is always JSON. No files or network I/O.
 
 ```json
-{"schemaVersion":"1.0","command":"capabilities","version":"1.0.0","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
+{"schemaVersion":"1.0","command":"capabilities","version":"0.5.0","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
 ```
 
 Note: `targets` lists explicit runtime-target choices currently modeled per provider; GCP and Azure currently report empty arrays because their renderers do not expose AWS-style target selection.
