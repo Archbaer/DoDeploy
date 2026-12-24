@@ -134,6 +134,29 @@ jobs:
       - name: Benchmark smoke (Rust runner)
         run: node scripts/bench.mjs --runner rust --runs 3 --json
 
+  rust-coverage:
+    name: Rust · Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Coverage (lines >= 80%)
+        working-directory: rust
+        run: cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only
+
   rust-security:
     name: Rust · Security & licenses
     runs-on: ubuntu-latest

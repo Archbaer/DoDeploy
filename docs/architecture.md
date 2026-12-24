@@ -101,7 +101,7 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 
 ## Golden parity
 
-The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (112 tests), release build, golden parity, and benchmark smoke.
+The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (112 tests), `cargo llvm-cov` line gate (80%), release build, golden parity, and benchmark smoke.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 

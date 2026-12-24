@@ -12,6 +12,7 @@ DoDeploy 0.5.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, reposit
 | Terraform | Exactly `1.9.8` for `npm run test:terraform`; not needed for unit tests or golden parity. Network access or provider cache needed for `terraform init`. |
 | Python 3 | Present in strict Terraform CI verification environment. |
 | cargo-deny | Optional locally; CI installs it to run `cargo deny check advisories bans sources licenses`. |
+| cargo-llvm-cov | Optional locally for the coverage job; CI installs it with `llvm-tools-preview`. |
 
 No cloud credentials are needed for local generation, Rust tests, golden parity, or mocked Terraform plans. Terraform `init/plan` of generated output from your own steps needs the relevant provider and credentials.
 
@@ -43,6 +44,7 @@ cd rust
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked            # currently 112 tests
+cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only   # if cargo-llvm-cov is installed
 cargo build --release --locked
 cargo deny check advisories bans sources licenses   # if cargo-deny is installed
 ```

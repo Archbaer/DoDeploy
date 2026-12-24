@@ -7,6 +7,7 @@ DoDeploy has three verification layers: Rust tests, golden output parity, and st
 | Layer | Command | Scope |
 | --- | --- | --- |
 | Rust tests | `cd rust && cargo test --locked` | 112 tests embedded in modules: compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor. CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked`. |
+| Rust coverage | `cd rust && cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only` | CI job `rust-coverage` gates total line coverage at 80%; local baseline is ~83.5%. Requires `cargo-llvm-cov` and `llvm-tools-preview`. |
 | Golden parity | `npm run test:golden` (requires release binary) | 78 cases against frozen snapshots; exact stdout, stderr, exit status, and generated files. |
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.mjs` via `vitest.terraform.config.mjs`; generates with the Rust binary; Terraform 1.9.8 and Python 3 required. |
 | Guard/quality | `npm run ci` | Exact npm versions, engines contract, Biome. CI adds `npx audit-ci --high`. |
@@ -63,7 +64,7 @@ Expected success output is `golden parity OK: 78 cases (rust)`. On mismatch it p
 - Greenfield and Compose-adaptive scripting, source `mixed` handling, invalid port re-prompting, target/budget ordering.
 - NDJSON transcript validation and EOF structured errors; MCP initialize/notifications/tools/resources/error handling/preview-write behavior; result envelope ordering; HCL alignment/escaping; spec defaults/preview non-write; `--fail-on-deferred` exit behavior.
 
-Rust CI also checks formatting and warnings, builds the release binary, and runs golden parity and benchmark smoke. No cloud or Terraform calls occur in Rust unit tests.
+Rust CI also checks formatting and warnings, builds the release binary, runs golden parity and benchmark smoke, and enforces the 80% line-coverage gate via `cargo llvm-cov`. No cloud or Terraform calls occur in Rust unit tests.
 
 ## Benchmark script
 
