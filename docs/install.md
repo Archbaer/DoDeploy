@@ -1,6 +1,6 @@
 # Install
 
-DoDeploy 0.5.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. The `v0.5.0` GitHub Release assets are published; npm `latest` is still the old `0.3.2` TypeScript CLI until the 0.5.0 npm wrapper publishes.
+DoDeploy 0.5.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. `v0.5.0` GitHub Release assets and npm `@archbaer/dodeploy@0.5.0` (latest) are published.
 
 | Channel | Command / artifact |
 | --- | --- |
@@ -49,8 +49,6 @@ The script requires `curl`, `tar`, and one of `sha256sum`, `shasum`, or `openssl
 
 ## npm wrapper
 
-Until 0.5.0 publishes, `@latest` resolves to the old TypeScript package `0.3.2`.
-
 ```bash
 npx @archbaer/dodeploy@latest doctor docker-compose.yaml
 npx @archbaer/dodeploy@latest analyze docker-compose.yaml --provider aws
@@ -64,7 +62,7 @@ npm install -g @archbaer/dodeploy
 dodeploy --version
 ```
 
-The Rust wrapper package `@archbaer/dodeploy@0.5.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. Publishing to npmjs attempts npm Trusted Publishing over GitHub OIDC first, with an optional package-scoped `NPM_TOKEN` fallback while npm rejects immutable GitHub OIDC subjects (npm/cli#9969); GitHub Packages uses the workflow token. npm `latest` is currently `@archbaer/dodeploy@0.3.2` (old TypeScript CLI) until the 0.5.0 wrapper publishes.
+The Rust wrapper package `@archbaer/dodeploy@0.5.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. `0.5.0` published to npmjs as `latest` with provenance using the package-scoped `NPM_TOKEN` fallback while npm rejects immutable GitHub OIDC subjects (npm/cli#9969); Trusted Publishing/OIDC remains configured for future releases, and GitHub Packages uses the workflow token. Old `0.3.2` remains addressable by explicit version.
 
 ## Rust from source
 

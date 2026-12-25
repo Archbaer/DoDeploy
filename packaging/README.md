@@ -28,7 +28,7 @@ Build matrix:
 
 Build jobs have `contents: read`, `id-token: write`, `attestations: write`. The publish job has `contents: write`, `packages: write`, `id-token: write`.
 
-Publish job: verifies all four assets, generates `SHA256SUMS`, renders `dodeploy.rb`, creates or updates the GitHub Release, uploads assets idempotently, stages binaries under `vendor/`, publishes the npm wrapper to npmjs via npm Trusted Publishing/OIDC (no long-lived npm token) and to GitHub Packages, and optionally updates `Archbaer/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is present.
+Publish job: verifies all four assets, generates `SHA256SUMS`, renders `dodeploy.rb`, creates or updates the GitHub Release, uploads assets idempotently, stages binaries under `vendor/`, publishes the npm wrapper to npmjs attempting npm Trusted Publishing/OIDC first (with package-scoped `NPM_TOKEN` fallback while `npm/cli#9969` blocks immutable OIDC subjects) and to GitHub Packages, and optionally updates `Archbaer/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is present.
 
 ### Homebrew tap
 
