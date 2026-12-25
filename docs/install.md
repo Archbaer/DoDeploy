@@ -4,7 +4,7 @@ DoDeploy 0.5.0 is the Rust CLI package version. Install with Homebrew, the POSIX
 
 | Channel | Command / artifact |
 | --- | --- |
-| Homebrew | `brew tap archbaer/tap && brew install dodeploy` |
+| Homebrew | `brew tap archbaer/tap && brew trust archbaer/tap && brew install dodeploy` |
 | Curl installer | `curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh \| sh` |
 | npm wrapper | `npx @archbaer/dodeploy@latest` or `npm install -g @archbaer/dodeploy` |
 | GitHub Release assets | `dodeploy-v0.5.0-<target>.tar.gz`, `SHA256SUMS`, `dodeploy.rb` on tag `v0.5.0` |
@@ -16,11 +16,12 @@ The npm package bundles native binaries for macOS arm64/x86_64 and Linux x64/arm
 
 ```bash
 brew tap archbaer/tap
+brew trust archbaer/tap   # Homebrew 7+; skip on older Homebrew
 brew install dodeploy
 dodeploy --version
 ```
 
-The formula installs the prebuilt tarball from the matching GitHub Release. It has no source-build fallback or bottles. `release-rust.yml` updates `Archbaer/homebrew-tap` automatically when `HOMEBREW_TAP_TOKEN` is configured; otherwise copy `dodeploy.rb` from the release into the tap manually.
+The formula installs the prebuilt tarball from the matching GitHub Release. It has no source-build fallback or bottles. Homebrew 7+ refuses untrusted third-party taps by default: run `brew trust archbaer/tap` before install; older Homebrew can skip it. `release-rust.yml` updates `Archbaer/homebrew-tap` automatically when `HOMEBREW_TAP_TOKEN` is configured; 0.5.0 formula is published. Otherwise copy `dodeploy.rb` from the release into the tap manually.
 
 ## POSIX installer (`install.sh`)
 
@@ -115,4 +116,5 @@ Generated configurations target Terraform providers `hashicorp/aws ~> 5.0`, `has
 | `--json requires --no-interview` | Plain JSON envelope cannot be combined with an interactive interview. Add `--no-interview` (and provider for Compose) or use `--protocol ndjson --json`. |
 | Installer says no checksum for asset | The release lacks `SHA256SUMS` or an asset for the detected target/platform; unsupported OS/arch exits with a message. |
 | `terraform` missing in `doctor` | Advisory only; generation works, but install Terraform to initialize/plan HCL. |
-| Homebrew formula not found | Tap update requires `HOMEBREW_TAP_TOKEN`; use the release asset (`dodeploy.rb`) or the installer/npm wrapper. |
+| Homebrew formula not found | Tap update requires `HOMEBREW_TAP_TOKEN` (configured for 0.5.0); use the release asset (`dodeploy.rb`) or the installer/npm wrapper. |
+| Homebrew 7 refuses tap | Run `brew trust archbaer/tap`, then install again. |

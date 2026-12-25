@@ -74,7 +74,7 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 | Area | State | Notes |
 | --- | --- | --- |
 | Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 112 Rust tests pass. |
-| Rust distribution (0.5.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. `v0.5.0` GitHub Release assets, npm @archbaer/dodeploy@0.5.0 (latest), and GitHub Packages are published; macOS Developer ID signing/notarization remains pending. |
+| Rust distribution (0.5.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. `v0.5.0` GitHub Release assets, npm @archbaer/dodeploy@0.5.0 (latest), GitHub Packages, and Homebrew tap formula are published; macOS Developer ID signing/notarization remains pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, secret injection, image build/push, some networking/firewall work, managed MongoDB on GCP/Azure, and extra public routes. |
 
@@ -87,6 +87,7 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 ```bash
 # Homebrew (macOS/Linux)
 brew tap archbaer/tap
+brew trust archbaer/tap   # Homebrew 7+ (skip on older Homebrew)
 brew install dodeploy
 
 # POSIX installer: macOS arm64/x86_64 and Linux musl x86_64/aarch64.

@@ -34,10 +34,11 @@ Publish job: verifies all four assets, generates `SHA256SUMS`, renders `dodeploy
 
 ```sh
 brew tap archbaer/tap
+brew trust archbaer/tap   # Homebrew 7+ (skip on older Homebrew)
 brew install dodeploy
 ```
 
-If `HOMEBREW_TAP_TOKEN` is unset, the formula remains a GitHub Release asset and must be copied into the tap manually. The formula installs the prebuilt binary (`bin.install "dodeploy"`), tests `dodeploy --version`, and has no source-build fallback or bottles.
+`Archbaer/homebrew-tap` exists and `Formula/dodeploy.rb` is published for 0.5.0. If `HOMEBREW_TAP_TOKEN` is unset, the formula remains a GitHub Release asset and must be copied into the tap manually. The formula installs the prebuilt binary (`bin.install "dodeploy"`), tests `dodeploy --version`, and has no source-build fallback or bottles.
 
 ### Signing
 
