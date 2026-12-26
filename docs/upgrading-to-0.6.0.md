@@ -13,10 +13,11 @@ DoDeploy 0.6.0 changes generated infrastructure and protects existing output fil
 5. Generate the new configuration into an empty directory using the same provider and budget:
 
    ```bash
-   dodeploy generate docker-compose.yaml --provider aws --budget production --no-interview --out dodeploy-infra-0.6.0
+   dodeploy generate docker-compose.yaml --provider aws --budget production --no-interview --out dodeploy-infra-0.6.0 --previous-out dodeploy-infra
    dodeploy generate docker-compose.yaml --provider aws --budget production --no-interview --preview --strict-production
    ```
 
+   Replace `dodeploy-infra` after `--previous-out` with the directory containing the existing deployment. This preserves its password variable assignments. Omit that option only if the previous Terraform configuration is unavailable, and then review every password variable before planning.
 6. Compare the old and new files and merge manual changes. Preserve existing identifiers and network settings where the provider allows it. Any customization must be preserved again during later regeneration.
 7. Plan against the **existing state and backend**. If the new configuration adds a remote backend, migrate the existing state deliberately with `terraform init -migrate-state`; do not initialize an empty state and apply it over existing infrastructure.
 

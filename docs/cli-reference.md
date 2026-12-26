@@ -64,6 +64,9 @@ dodeploy generate [PATH] [OPTIONS]
 | `--protocol <name>` | Rust | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
 | `--fail-on-deferred` | Rust | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`, or diagnostics report manual requirements; result `status` still reports `deferred`. |
 | `--strict-production` | Rust | off | Include all warnings and shared production requirements in `deferred`, and exit `1` if any remain. Files are still written for review. |
+| `--allow-provider-change` | Rust | off | Approve replacing an existing deployment directory with output for a different provider. Use separate Terraform state. |
+| `--region <region>` | Rust | provider default or spec region | Set the destination region. |
+| `--previous-out <dir>` | Rust | none | Preserve password mappings from an existing deployment when generating into a new directory. |
 | `--force` | Rust | off | Overwrite or remove conflicting generated output files, including modified and untracked regular files. Symbolic links remain protected. Cannot be combined with `--preview`. |
 | `--json` | Rust | off | One-line JSON envelope. Plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`. |
 

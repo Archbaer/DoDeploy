@@ -111,10 +111,10 @@ __ALARM__
   description = "ACM certificate ARN; when set the ALB serves HTTPS on 443 and redirects HTTP 80, otherwise HTTP listeners use the Compose host ports"
 }"#
     };
-    let first_database = ir
-        .datastores
-        .iter()
-        .find(|datastore| datastore.engine != DatastoreEngine::Redis);
+    let first_database = ir.datastores.iter().find(|datastore| {
+        datastore.engine != DatastoreEngine::Redis
+            && admin_password_var(ir, datastore) == "db_password"
+    });
     let db_validation = first_database
         .map(|datastore| password_validation("db_password", password_max_len(datastore.engine)))
         .unwrap_or_default();

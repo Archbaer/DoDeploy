@@ -469,7 +469,7 @@ services:
     let balanced = render_compose(yaml, Budget::Balanced);
     assert!(!app(&balanced, "web").contains("min_replicas = 2"));
     assert!(!file(&balanced, "data.tf").contains("azurerm_private_endpoint"));
-    assert!(app(&balanced, "web").contains("urlencode(var.db_password)"));
+    assert!(app(&balanced, "web").contains("urlencode(var.db_admin_password)"));
     assert!(file(&balanced, "variables.tf").contains("default = \"dev\""));
 }
 

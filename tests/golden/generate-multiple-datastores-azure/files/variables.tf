@@ -45,6 +45,26 @@ variable "db_password" {
   }
 }
 
+variable "pg_admin_password" {
+  type        = string
+  sensitive   = true
+  description = "Administrator password for database pg — set via TF_VAR_pg_admin_password"
+
+  validation {
+    condition = try(
+      length(var.pg_admin_password) >= 8 && length(var.pg_admin_password) <= 128 &&
+      (
+        (can(regex("[a-z]", var.pg_admin_password)) ? 1 : 0) +
+        (can(regex("[A-Z]", var.pg_admin_password)) ? 1 : 0) +
+        (can(regex("[0-9]", var.pg_admin_password)) ? 1 : 0) +
+        (can(regex("[^A-Za-z0-9_]", var.pg_admin_password)) ? 1 : 0)
+      ) >= 3,
+      false
+    )
+    error_message = "pg_admin_password must be 8-128 characters and contain at least three of: lowercase letters, uppercase letters, digits, and special characters."
+  }
+}
+
 variable "mysql_admin_password" {
   type        = string
   sensitive   = true

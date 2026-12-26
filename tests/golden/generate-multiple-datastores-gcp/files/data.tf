@@ -28,7 +28,7 @@ resource "google_sql_database_instance" "pg" {
 
   depends_on = [google_service_networking_connection.private_services]
 
-  root_password = var.db_password
+  root_password = var.pg_admin_password
 }
 resource "google_sql_database_instance" "mysql" {
   name             = "mysql"
@@ -59,7 +59,7 @@ resource "google_sql_database_instance" "mysql" {
 
   depends_on = [google_service_networking_connection.private_services]
 
-  root_password = var.db_password
+  root_password = var.mysql_admin_password
 }
 resource "google_redis_instance" "cache" {
   name               = "cache"

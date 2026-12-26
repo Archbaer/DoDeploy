@@ -2,10 +2,31 @@
   "schemaVersion": 1,
   "files": {
     "compute.tf": "b7fdb743c1c875605f171ff683d441cb9b592733f1e8108c90edd8f2823682b6",
-    "data.tf": "1a8b13350a7621080eca7c02188baa97f295d5bbf5dfb6132d3e01b3a8039042",
+    "data.tf": "4cf6d5bf5262ef30613ce1746aaf5b0760cedffaef5154e5ab4baaf9794170a8",
     "network.tf": "d911220a5e00e8a722f4abc88a3ae846af822c12bd3fa9f2529bd791aa3f9f0f",
     "outputs.tf": "d52f2da758945853b020f42117e9d9a0a9835faec7867b09eb934aab54cbc802",
     "providers.tf": "6ea71e8ed73afc53915c594c623a36cbbbedde131c76546484f7c1f8cd55ed15",
-    "variables.tf": "d52067ad619a3cdd89ed97366cf18ffd4ee95414894174a477f1ce123412be6b"
+    "variables.tf": "2c3a813706d8b6a78d16fca0806d1eb8abccf7709f1727e3e2aa4094cf4a7ae6"
+  },
+  "provider": "aws",
+  "budget": "balanced",
+  "region": "us-east-1",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {
+    "database:mysql": {
+      "datastore": "mysql",
+      "family": "database",
+      "variable": "mysql_admin_password"
+    },
+    "database:pg": {
+      "datastore": "pg",
+      "family": "database",
+      "variable": "pg_admin_password"
+    },
+    "redis:cache": {
+      "datastore": "cache",
+      "family": "redis",
+      "variable": "redis_password"
+    }
   }
 }

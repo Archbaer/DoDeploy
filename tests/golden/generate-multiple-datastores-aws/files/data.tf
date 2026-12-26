@@ -15,7 +15,7 @@ resource "aws_db_instance" "pg" {
   instance_class            = "db.t3.micro"
   allocated_storage         = 20
   username                  = "dodeploy"
-  password                  = var.db_password
+  password                  = var.pg_admin_password
   storage_encrypted         = true
   backup_retention_period   = 7
   deletion_protection       = false
@@ -46,7 +46,7 @@ resource "aws_db_instance" "mysql" {
 
   lifecycle {
     precondition {
-      condition     = nonsensitive(var.mysql_admin_password != var.db_password)
+      condition     = nonsensitive(var.mysql_admin_password != var.pg_admin_password)
       error_message = "Each datastore must use a distinct password; check var.mysql_admin_password."
     }
   }
@@ -69,7 +69,7 @@ resource "aws_elasticache_replication_group" "cache" {
 
   lifecycle {
     precondition {
-      condition     = nonsensitive(var.redis_password != var.db_password && var.redis_password != var.mysql_admin_password)
+      condition     = nonsensitive(var.redis_password != var.pg_admin_password && var.redis_password != var.mysql_admin_password)
       error_message = "Each datastore must use a distinct password; check var.redis_password."
     }
   }

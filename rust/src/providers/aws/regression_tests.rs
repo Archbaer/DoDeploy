@@ -506,7 +506,7 @@ fn database_credentials_are_separate_and_validated() {
     let ir = compose(MULTI);
     let result = render(&ir);
     let data = &result.files["data.tf"];
-    assert!(resource(data, "aws_db_instance", "first-db").contains("var.db_password"));
+    assert!(resource(data, "aws_db_instance", "first-db").contains("var.first_db_admin_password"));
     assert!(
         resource(data, "aws_db_instance", "second-db").contains("var.second_db_admin_password")
     );
@@ -527,7 +527,7 @@ fn database_credentials_are_separate_and_validated() {
     ));
 
     let variables = &result.files["variables.tf"];
-    assert!(variables.contains("db_password must contain 8-41"));
+    assert!(variables.contains("first_db_admin_password must contain 8-41"));
     assert!(variables.contains("second_db_admin_password must contain 8-128"));
     assert!(data.contains("Each datastore must use a distinct password"));
 }

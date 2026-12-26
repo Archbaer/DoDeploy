@@ -11,7 +11,7 @@ use crate::ir::{
     ProviderId, Recommendation, Source,
 };
 use crate::providers;
-use crate::write::write_tf_fileset_with_force;
+use crate::write::{DeploymentMetadata, WriteContext, write_deployment};
 
 pub struct GenerateOptions<'a> {
     pub compose_path: Option<&'a str>,
@@ -25,10 +25,14 @@ pub struct GenerateOptions<'a> {
 }
 
 /// Additional controls for protecting output and checking deployment readiness.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct GenerationControls {
     pub force: bool,
     pub strict_production: bool,
+    pub allow_provider_change: bool,
+    pub region: Option<String>,
+    /// Existing deployment from which to preserve settings when writing elsewhere.
+    pub previous_out: Option<String>,
 }
 
 pub enum GenerateOutcome {
@@ -212,6 +216,7 @@ fn generate_project_inner(
         },
     };
 
+    let original_provider = ir.meta.provider;
     if let Some(provider) = options.provider {
         ir.meta.provider = provider;
     } else if !interview && !from_spec {
@@ -225,7 +230,32 @@ fn generate_project_inner(
         ir.meta.budget = budget;
     }
 
-    if !interview && ir.meta.region == "us-east-1" && ir.meta.provider != ProviderId::Aws {
+    if let Some(region) = &controls.region {
+        if region.trim().is_empty() {
+            return Ok(error_outcome(
+                Some(ir.meta.provider),
+                vec![Diagnostic::error(
+                    DiagnosticStage::Spec,
+                    "region must not be empty",
+                )],
+            ));
+        }
+        ir.meta.region = region.trim().to_string();
+    } else if from_spec && original_provider != ir.meta.provider {
+        let previous_region = ir.meta.region.clone();
+        let region = default_region(ir.meta.provider);
+        ir.meta.region = region.to_string();
+        diagnostics.push(Diagnostic::warning(
+            DiagnosticStage::Spec,
+            format!(
+                "provider changed from {} to {}; the spec region {:?} was replaced by the destination default {:?}; pass --region (MCP: region) to choose another region",
+                original_provider.as_str(),
+                ir.meta.provider.as_str(),
+                previous_region,
+                region
+            ),
+        ));
+    } else if !interview && ir.meta.region == "us-east-1" && ir.meta.provider != ProviderId::Aws {
         ir.meta.region = default_region(ir.meta.provider).to_string();
     }
 
@@ -263,9 +293,129 @@ fn generate_project_inner(
         }
     }
 
+    if interview && let Some(region) = &controls.region {
+        ir.meta.region = region.trim().to_string();
+    }
     let provider = ir.meta.provider;
+    if provider != ProviderId::Aws {
+        let mut errors = Vec::new();
+        for (index, unit) in ir.compute.iter().enumerate() {
+            if let Some(target) = unit.target {
+                let target = match target {
+                    crate::ir::ComputeTarget::Fargate => "fargate",
+                    crate::ir::ComputeTarget::Apprunner => "apprunner",
+                    crate::ir::ComputeTarget::Ec2 => "ec2",
+                };
+                errors.push(Diagnostic::error(
+                    if from_spec {
+                        DiagnosticStage::Spec
+                    } else {
+                        DiagnosticStage::Render
+                    },
+                    format!(
+                        "compute.{index}.target: {target} is an AWS-specific target and is not supported by {}; remove the target to use the default runtime for {}",
+                        provider.as_str(),
+                        provider.as_str()
+                    ),
+                ));
+            }
+        }
+        if !errors.is_empty() {
+            diagnostics.extend(errors);
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+    }
+
+    let previous = match crate::write::previous_deployment(options.out_dir) {
+        Ok(previous) => previous,
+        Err(message) => {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+    };
+    let conflict = crate::write::provider_conflict(&previous, provider);
+    if let Some(message) = &conflict {
+        if !controls.allow_provider_change && !options.preview {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message.clone()));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+        if controls.allow_provider_change {
+            diagnostics.push(Diagnostic::manual_requirement(
+                DiagnosticStage::Write,
+                format!(
+                    "provider change approved for this output directory; use separate Terraform state for {} and review custom Terraform files before planning",
+                    provider.as_str()
+                ),
+            ));
+        } else {
+            diagnostics.push(Diagnostic::manual_requirement(
+                DiagnosticStage::Write,
+                message.clone(),
+            ));
+        }
+    }
+
+    let source = if let Some(source_dir) = &controls.previous_out {
+        if previous.exists {
+            diagnostics.push(Diagnostic::error(
+                DiagnosticStage::Write,
+                "--previous-out (MCP: previousOut) requires a new output directory; the destination already contains a DoDeploy deployment",
+            ));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+        match crate::write::previous_deployment(source_dir) {
+            Ok(source) if source.exists => {
+                if source.providers.len() != 1 || !source.providers.contains(provider.as_str()) {
+                    diagnostics.push(Diagnostic::error(
+                        DiagnosticStage::Write,
+                        format!(
+                            "previous output directory {source_dir} does not contain a deployment for {}",
+                            provider.as_str()
+                        ),
+                    ));
+                    return Ok(error_outcome(Some(provider), diagnostics));
+                }
+                Some(source)
+            }
+            Ok(_) => {
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticStage::Write,
+                    format!(
+                        "previous output directory {source_dir} contains no DoDeploy deployment"
+                    ),
+                ));
+                return Ok(error_outcome(Some(provider), diagnostics));
+            }
+            Err(message) => {
+                diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+                return Ok(error_outcome(Some(provider), diagnostics));
+            }
+        }
+    } else {
+        None
+    };
+
+    let credential_source = source.as_ref().unwrap_or(&previous);
+    let prior_mappings = if !credential_source.exists || (source.is_none() && conflict.is_some()) {
+        Ok(None)
+    } else if let Some(mappings) = &credential_source.metadata.password_variables {
+        Ok(Some(mappings.clone()))
+    } else {
+        crate::credentials::recover(provider, &credential_source.files, &ir).map(Some)
+    };
+    let prior_mappings = match prior_mappings {
+        Ok(mappings) => mappings,
+        Err(message) => {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+    };
+    let mappings = crate::credentials::allocate(provider, &ir, prior_mappings.as_ref());
+
     let recommendations = providers::recommendations(provider, &ir);
-    let mut rendered = providers::render(provider, &ir);
+    let mut rendered = crate::credentials::with_mappings(provider, mappings.clone(), || {
+        providers::render(provider, &ir)
+    });
     diagnostics.extend(rendered.diagnostics);
     crate::deferred::deduplicate_diagnostics(&mut diagnostics);
 
@@ -277,6 +427,10 @@ fn generate_project_inner(
     }
 
     crate::deferred::add_registry_outputs(&mut rendered.files);
+    if let Err(message) = crate::credentials::verify(provider, &ir, &rendered.files, &mappings) {
+        diagnostics.push(Diagnostic::error(DiagnosticStage::Render, message));
+        return Ok(error_outcome(Some(provider), diagnostics));
+    }
     let deferred = crate::deferred::collect(
         &ir,
         provider,
@@ -296,8 +450,19 @@ fn generate_project_inner(
         });
     }
 
+    let context = WriteContext {
+        metadata: DeploymentMetadata {
+            provider: Some(provider),
+            budget: Some(ir.meta.budget),
+            region: Some(ir.meta.region.clone()),
+            generator_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            password_variables: Some(mappings),
+        },
+        previous: &previous,
+        allow_provider_change: controls.allow_provider_change,
+    };
     let files_written =
-        match write_tf_fileset_with_force(options.out_dir, &rendered.files, controls.force) {
+        match write_deployment(options.out_dir, &rendered.files, controls.force, &context) {
             Ok(written) => written,
             Err(message) => {
                 diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));

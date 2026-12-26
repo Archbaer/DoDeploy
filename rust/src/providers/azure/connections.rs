@@ -233,13 +233,10 @@ fn db_var_suffix(datastore: &Datastore) -> String {
     safe_ident(&datastore.name)
 }
 
-/// Keep the original administrator password variable for the first database.
+/// Use the administrator password variable recorded for this database.
 pub(super) fn admin_password_var(ir: &ProjectIR, datastore: &Datastore) -> String {
-    let databases = relational_datastores(ir);
-    match databases.iter().position(|d| d.name == datastore.name) {
-        Some(0) | None => "db_password".to_string(),
-        Some(_) => format!("{}_admin_password", db_var_suffix(datastore)),
-    }
+    crate::credentials::password_var(ProviderId::Azure, ir, datastore)
+        .unwrap_or_else(|| "db_password".to_string())
 }
 
 pub(super) fn app_password_var(datastore: &Datastore) -> String {

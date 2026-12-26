@@ -363,6 +363,11 @@ impl<'a> Plan<'a> {
             .into_iter()
             .map(str::to_string)
             .collect();
+        for d in ir.datastores.iter().filter(|d| relational(d)) {
+            if let Some(name) = crate::credentials::password_var(ProviderId::Gcp, ir, d) {
+                used_vars.insert(name);
+            }
+        }
         for unit in &ir.compute {
             if unit.kind != ComputeKind::Stateful && needs_image(unit) {
                 let name = format!("{}_image", tf_name(&unit.name));
@@ -609,7 +614,8 @@ impl<'a> Plan<'a> {
             ));
             name
         } else {
-            "db_password".to_string()
+            crate::credentials::password_var(ProviderId::Gcp, ir, d)
+                .unwrap_or_else(|| "db_password".to_string())
         };
         if production(ir) && default_user {
             self.warn(format!(

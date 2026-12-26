@@ -26,3 +26,25 @@ variable "db_password" {
   }
 }
 
+variable "pg_admin_password" {
+  type        = string
+  sensitive   = true
+  nullable    = false
+  description = "Root password for database pg — set via TF_VAR_pg_admin_password or a secrets backend"
+  validation {
+    condition     = try(length(var.pg_admin_password) > 0 && length(var.pg_admin_password) <= 128, false)
+    error_message = "Database password must contain 1 to 128 characters."
+  }
+}
+
+variable "mysql_admin_password" {
+  type        = string
+  sensitive   = true
+  nullable    = false
+  description = "Root password for database mysql — set via TF_VAR_mysql_admin_password or a secrets backend"
+  validation {
+    condition     = try(length(var.mysql_admin_password) > 0 && length(var.mysql_admin_password) <= 128, false)
+    error_message = "Database password must contain 1 to 128 characters."
+  }
+}
+

@@ -56,6 +56,22 @@ For Azure production deployment, restricted database users, remote state, and up
 - A write failure reports `output.write_failed` (stage `write`) and exits `1`. All files are staged before replacement. If a replacement fails, DoDeploy restores the previous files and reports any rollback failure. Individual file replacements are atomic; a process or machine crash can still interrupt a multi-file update.
 - Empty/unsupported renderer sections become warnings + `# TODO(dodeploy): section "<name>" failed to render` in place of content rather than silently disappearing.
 
+## Deployment metadata and stable passwords
+
+The output manifest records the provider, budget, region, generator version, and the password variable assigned to each datastore. It stores variable names only, never password values. Earlier manifests that contain only checksums remain readable; DoDeploy recovers their provider and password mappings from the previously generated Terraform. The same recovery applies to legacy Terraform without a manifest.
+
+For a new deployment, a single database uses `db_password`, and a single AWS Redis datastore uses `redis_password`. When a new deployment starts with several databases, each uses `<name>_admin_password`; several AWS Redis datastores each use `<name>_redis_password`. GCP gives each new Cloud SQL instance its own root password in the same way. Datastores added during regeneration receive dedicated password variables.
+
+Regeneration preserves the recorded mapping when datastores are added, removed, or reordered. Existing GCP instances that shared `db_password` retain that variable so their deployed passwords do not change. Removed datastores remain recorded in the manifest: restoring the same datastore restores its mapping, and a different datastore does not receive the removed datastore's password variable.
+
+When upgrading into a separate directory, pass `--previous-out <existing-directory>` (MCP: `previousOut`) to carry the existing password mappings into the new directory. This reads the previous deployment without changing it.
+
+## Switching providers
+
+DoDeploy refuses to generate a different cloud provider into an existing deployment directory, including legacy output without a manifest. `--force` does not approve a provider change. Generate into a new output directory and use separate Terraform state. To approve replacing the configuration in the same directory, pass `--allow-provider-change` (MCP: `allowProviderChange`). Terraform state and custom files are still preserved, so initialize the approved configuration with separate state.
+
+When `--provider` overrides the provider in a JSON spec, DoDeploy resets the region to the destination provider's default and reports the change. Pass `--region <region>` (MCP: `region`) to select another destination region. The `fargate`, `ec2`, and `apprunner` compute targets are supported only on AWS; remove them from specs for GCP or Azure.
+
 ## `TODO(dodeploy)` and `deferred`
 
 After rendering, every generated file is scanned for lines containing `TODO(dodeploy)`. Trimmed matching lines are returned in `deferred`, followed by diagnostics that explicitly report manual requirements. Repeated warnings and deferred items are reported once. If any exist:

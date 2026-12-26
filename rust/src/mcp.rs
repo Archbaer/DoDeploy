@@ -176,6 +176,9 @@ fn tool_definitions() -> Value {
                     "out": {"type": "string", "description": "Output directory (writes files when provided)"},
                     "preview": {"type": "boolean", "description": "Render without writing files"},
                     "force": {"type": "boolean", "description": "Overwrite or remove modified or unmanaged output files when writing"},
+                    "allowProviderChange": {"type": "boolean", "description": "Approve replacing an existing output directory with a different cloud provider"},
+                    "region": {"type": "string", "description": "Destination cloud region"},
+                    "previousOut": {"type": "string", "description": "Existing deployment directory from which to preserve password mappings when generating into a new directory"},
                     "strictProduction": {"type": "boolean", "description": "Report all manual production requirements and warnings; return an error result if any remain"},
                 },
             },
@@ -441,6 +444,7 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
     for (key, target) in [
         ("force", &mut controls.force),
         ("strictProduction", &mut controls.strict_production),
+        ("allowProviderChange", &mut controls.allow_provider_change),
     ] {
         match args.get(key) {
             None | Some(Value::Null) => {}
@@ -453,6 +457,27 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
                     format!("{key} must be a boolean"),
                     "input.invalid",
                 );
+            }
+        }
+    }
+
+    for (key, target) in [
+        ("region", &mut controls.region),
+        ("previousOut", &mut controls.previous_out),
+    ] {
+        match string_arg(args, key) {
+            Ok(Some(value)) if value.trim().is_empty() => {
+                return command_error(
+                    "generate",
+                    provider_arg,
+                    "input",
+                    format!("{key} must not be empty"),
+                    "input.invalid",
+                );
+            }
+            Ok(value) => *target = value.map(str::to_string),
+            Err(message) => {
+                return command_error("generate", provider_arg, "input", message, "input.invalid");
             }
         }
     }
@@ -523,18 +548,19 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
         interview: false,
         preview,
     };
-    let outcome = match crate::generate::generate_project_with_controls(&options, None, controls) {
-        crate::generate::GenerateDriverOutcome::Outcome(outcome) => outcome,
-        crate::generate::GenerateDriverOutcome::Cancelled(message) => {
-            return command_error(
-                "generate",
-                provider,
-                "interview",
-                message,
-                "interview.failed",
-            );
-        }
-    };
+    let outcome =
+        match crate::generate::generate_project_with_controls(&options, None, controls.clone()) {
+            crate::generate::GenerateDriverOutcome::Outcome(outcome) => outcome,
+            crate::generate::GenerateDriverOutcome::Cancelled(message) => {
+                return command_error(
+                    "generate",
+                    provider,
+                    "interview",
+                    message,
+                    "interview.failed",
+                );
+            }
+        };
     drop(spec_path);
 
     match outcome {

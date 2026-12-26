@@ -104,6 +104,7 @@ fn cli_deferred_checks_and_force_work_across_providers() {
             out_str,
             "--json",
             "--fail-on-deferred",
+            "--allow-provider-change",
         ];
         let (status, result) = run(&args);
         assert_eq!(status, 1, "{provider}: {result}");
@@ -185,6 +186,16 @@ fn strict_production_blocks_unsupported_workloads_and_secrets() {
     )
     .unwrap();
     for provider in ["aws", "azure", "gcp"] {
+        if provider != "aws" {
+            let mut value: Value =
+                serde_json::from_str(&fs::read_to_string(&spec).unwrap()).unwrap();
+            value["meta"]["provider"] = json!(provider);
+            value["compute"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("target");
+            fs::write(&spec, value.to_string()).unwrap();
+        }
         let (status, result) = run(&[
             "generate",
             "--spec",

@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod compose;
+pub(crate) mod credentials;
 pub mod deferred;
 pub mod doctor;
 pub mod generate;
@@ -9,5 +10,6 @@ pub mod ir;
 pub mod mcp;
 pub mod providers;
 pub mod result;
+pub(crate) mod terraform;
 pub mod topology;
 pub mod write;

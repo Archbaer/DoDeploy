@@ -14,6 +14,64 @@ pub const MANIFEST: &str = ".dodeploy-manifest.json";
 struct Manifest {
     schema_version: u32,
     files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<crate::ir::ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<crate::ir::Budget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generator_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_variables: Option<crate::credentials::PasswordMappings>,
+}
+
+impl Manifest {
+    fn new(files: BTreeMap<String, String>, metadata: DeploymentMetadata) -> Self {
+        Self {
+            schema_version: 1,
+            files,
+            provider: metadata.provider,
+            budget: metadata.budget,
+            region: metadata.region,
+            generator_version: metadata.generator_version,
+            password_variables: metadata.password_variables,
+        }
+    }
+
+    fn metadata(&self) -> DeploymentMetadata {
+        DeploymentMetadata {
+            provider: self.provider,
+            budget: self.budget,
+            region: self.region.clone(),
+            generator_version: self.generator_version.clone(),
+            password_variables: self.password_variables.clone(),
+        }
+    }
+}
+
+/// Optional metadata keeps manifests written by earlier releases readable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeploymentMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<crate::ir::ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::ir::Budget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_variables: Option<crate::credentials::PasswordMappings>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PreviousDeployment {
+    pub exists: bool,
+    pub metadata: DeploymentMetadata,
+    pub files: IndexMap<String, String>,
+    pub providers: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -42,6 +100,24 @@ pub fn write_tf_fileset_with_force(
     dir: &str,
     files: &IndexMap<String, String>,
     force: bool,
+) -> Result<Vec<String>, String> {
+    write_internal(dir, files, force, None)
+}
+
+pub(crate) fn write_deployment(
+    dir: &str,
+    files: &IndexMap<String, String>,
+    force: bool,
+    context: &WriteContext<'_>,
+) -> Result<Vec<String>, String> {
+    write_internal(dir, files, force, Some(context))
+}
+
+fn write_internal(
+    dir: &str,
+    files: &IndexMap<String, String>,
+    force: bool,
+    context: Option<&WriteContext<'_>>,
 ) -> Result<Vec<String>, String> {
     let mut names = BTreeSet::new();
     for name in files.keys() {
@@ -75,7 +151,7 @@ pub fn write_tf_fileset_with_force(
         fs::create_dir_all(path)
             .map_err(|error| format!("cannot create output directory: {error}"))?;
         let _lock = lock_directory(path)?;
-        let changes = plan(path, files, force)?;
+        let changes = plan_with_context(path, files, force, context)?;
         commit(path, &changes, None)?;
         Ok(files.keys().cloned().collect())
     })();
@@ -147,9 +223,8 @@ fn read_existing(dir: &Path, name: &str) -> Result<Option<Existing>, String> {
     }))
 }
 
-fn plan(dir: &Path, files: &IndexMap<String, String>, force: bool) -> Result<Vec<Change>, String> {
-    let manifest_file = read_existing(dir, MANIFEST)?;
-    let manifest: Option<Manifest> = match &manifest_file {
+fn parse_manifest(manifest_file: Option<&Existing>) -> Result<Option<Manifest>, String> {
+    match manifest_file {
         Some(existing) => {
             let parsed: Manifest = serde_json::from_slice(&existing.content).map_err(|error| {
                 format!(
@@ -169,10 +244,152 @@ fn plan(dir: &Path, files: &IndexMap<String, String>, force: bool) -> Result<Vec
                     return Err(format!("duplicate filename in {MANIFEST}: {name}"));
                 }
             }
-            Some(parsed)
+            if let Some(mappings) = &parsed.password_variables {
+                crate::credentials::validate(mappings)?;
+            }
+            Ok(Some(parsed))
         }
-        None => None,
-    };
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn output_path(dir: &str) -> &Path {
+    if dir.is_empty() {
+        Path::new(".")
+    } else {
+        Path::new(dir)
+    }
+}
+
+/// Read only the Terraform files owned by DoDeploy, without creating anything.
+pub(crate) fn previous_deployment(dir: &str) -> Result<PreviousDeployment, String> {
+    previous_at(output_path(dir))
+}
+
+fn previous_at(path: &Path) -> Result<PreviousDeployment, String> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(format!("output path {} is not a directory", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(PreviousDeployment::default());
+        }
+        Err(error) => return Err(format!("cannot inspect output directory: {error}")),
+    }
+    let manifest_file = read_existing(path, MANIFEST)?;
+    let manifest = parse_manifest(manifest_file.as_ref())?;
+    let mut previous = PreviousDeployment::default();
+    let mut names = Vec::new();
+    if let Some(manifest) = &manifest {
+        previous.exists = true;
+        previous.metadata = manifest.metadata();
+        names.extend(manifest.files.keys().cloned());
+    } else {
+        let entries =
+            fs::read_dir(path).map_err(|error| format!("cannot read output directory: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("cannot read output directory: {error}"))?;
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if validate_name(&name).is_err() {
+                continue;
+            }
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("cannot inspect {name}: {error}"))?;
+            if kind.is_file() {
+                let content = fs::read(entry.path())
+                    .map_err(|error| format!("cannot read {name}: {error}"))?;
+                if content.starts_with(b"# Generated by DoDeploy") {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort();
+        previous.exists = !names.is_empty();
+    }
+    for name in names {
+        if let Some(existing) = read_existing(path, &name)? {
+            // Invalid UTF-8 remains subject to the writer's conflict checks.
+            if let Ok(content) = String::from_utf8(existing.content) {
+                previous.files.insert(name, content);
+            }
+        }
+    }
+    if let Some(provider) = previous.metadata.provider {
+        previous.providers.insert(provider.as_str().to_string());
+    } else {
+        previous.providers.extend(
+            crate::terraform::providers(&previous.files)
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
+    Ok(previous)
+}
+
+pub(crate) fn provider_conflict(
+    previous: &PreviousDeployment,
+    provider: crate::ir::ProviderId,
+) -> Option<String> {
+    if previous
+        .providers
+        .iter()
+        .any(|existing| existing != provider.as_str())
+    {
+        let existing = previous
+            .providers
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "output directory contains a deployment for {existing}; refusing to switch it to {}. Generate into a new output directory and use separate Terraform state, or pass --allow-provider-change (MCP: allowProviderChange) to approve replacing this configuration",
+            provider.as_str()
+        ))
+    } else {
+        None
+    }
+}
+
+pub(crate) struct WriteContext<'a> {
+    pub metadata: DeploymentMetadata,
+    pub previous: &'a PreviousDeployment,
+    pub allow_provider_change: bool,
+}
+
+#[cfg(test)]
+fn plan(dir: &Path, files: &IndexMap<String, String>, force: bool) -> Result<Vec<Change>, String> {
+    plan_with_context(dir, files, force, None)
+}
+
+fn plan_with_context(
+    dir: &Path,
+    files: &IndexMap<String, String>,
+    force: bool,
+    context: Option<&WriteContext<'_>>,
+) -> Result<Vec<Change>, String> {
+    let manifest_file = read_existing(dir, MANIFEST)?;
+    let manifest = parse_manifest(manifest_file.as_ref())?;
+
+    if let Some(context) = context {
+        let current = previous_at(dir)?;
+        if current.exists != context.previous.exists
+            || current.metadata != context.previous.metadata
+            || current.files != context.previous.files
+            || current.providers != context.previous.providers
+        {
+            return Err(
+                "output directory changed during generation; retry after reviewing it".to_string(),
+            );
+        }
+        if let Some(provider) = context.metadata.provider
+            && !context.allow_provider_change
+            && let Some(message) = provider_conflict(&current, provider)
+        {
+            return Err(message);
+        }
+    }
 
     let mut conflicts = Vec::new();
     let mut legacy = Vec::new();
@@ -266,13 +483,20 @@ fn plan(dir: &Path, files: &IndexMap<String, String>, force: bool) -> Result<Vec
         return Err(errors.join("; "));
     }
 
-    let next = Manifest {
-        schema_version: 1,
-        files: files
+    let metadata = match context {
+        Some(context) => context.metadata.clone(),
+        None => manifest
+            .as_ref()
+            .map(Manifest::metadata)
+            .unwrap_or_default(),
+    };
+    let next = Manifest::new(
+        files
             .iter()
             .map(|(name, content)| (name.clone(), sha256(content.as_bytes())))
             .collect(),
-    };
+        metadata,
+    );
     let mut manifest_content = serde_json::to_vec_pretty(&next)
         .map_err(|error| format!("cannot serialize {MANIFEST}: {error}"))?;
     manifest_content.push(b'\n');

@@ -254,7 +254,7 @@ Follow with the notification (no response):
 | --- | --- | --- |
 | `dodeploy_capabilities` | none | Text containing the capability manifest JSON. |
 | `dodeploy_analyze` | `path` (required string), `provider` (`aws`\|`gcp`\|`azure`, default `aws`) | Text containing `analyze` envelope JSON. |
-| `dodeploy_generate` | `path` or `spec` (exactly one), optional `provider`, `budget`, `out`, `preview` (bool), `force` (bool), `strictProduction` (bool) | Text containing `generate` envelope JSON. `force` permits overwriting protected output files; `strictProduction` returns `isError: true` with the deferred result if manual requirements remain. Previews by default; writes only when non-empty `out` is supplied unless `preview: true`. Empty/whitespace `out` is rejected. |
+| `dodeploy_generate` | `path` or `spec` (exactly one), optional `provider`, `budget`, `out`, `preview` (bool), `force` (bool), `strictProduction` (bool), `allowProviderChange` (bool), `region`, `previousOut` | Text containing `generate` envelope JSON. `force` permits overwriting protected output files; `strictProduction` returns `isError: true` with the deferred result if manual requirements remain. Previews by default; writes only when non-empty `out` is supplied unless `preview: true`. Empty/whitespace `out` is rejected. |
 | `dodeploy_doctor` | optional `path` | Text containing `doctor` envelope JSON with `checks`. Critical failure returns `isError: true` with the envelope text. |
 
 Call `dodeploy_capabilities`:

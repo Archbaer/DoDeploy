@@ -154,15 +154,15 @@ run "invalid_certificate" {
 run "invalid_password" {
   command = plan
   variables {
-    db_password = "invalid/password"
+    db1_admin_password = "invalid/password"
   }
-  expect_failures = [var.db_password]
+  expect_failures = [var.db1_admin_password]
 }
 
 run "reused_password" {
   command = plan
   variables {
-    db_password          = "Synthetic-Reused-Password"
+    db1_admin_password   = "Synthetic-Reused-Password"
     db2_admin_password   = "Synthetic-Reused-Password"
   }
   expect_failures = [aws_db_instance.db2]

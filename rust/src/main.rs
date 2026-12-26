@@ -77,6 +77,15 @@ enum Commands {
         /// overwrite or remove modified or unmanaged generated files
         #[arg(long, conflicts_with = "preview")]
         force: bool,
+        /// approve replacing an existing output directory with a different cloud provider
+        #[arg(long)]
+        allow_provider_change: bool,
+        /// destination cloud region
+        #[arg(long, value_name = "region")]
+        region: Option<String>,
+        /// preserve password mappings from an existing deployment when generating into a new directory
+        #[arg(long, value_name = "dir")]
+        previous_out: Option<String>,
         /// exit non-zero when any manual production requirement or warning remains
         #[arg(long)]
         strict_production: bool,
@@ -170,6 +179,9 @@ fn main() -> ExitCode {
             protocol,
             fail_on_deferred,
             force,
+            allow_provider_change,
+            region,
+            previous_out,
             strict_production,
             json,
         }) => run_generate(
@@ -186,6 +198,9 @@ fn main() -> ExitCode {
             dodeploy::generate::GenerationControls {
                 force,
                 strict_production,
+                allow_provider_change,
+                region,
+                previous_out,
             },
             json,
         ),
@@ -491,6 +506,7 @@ fn run_generate(
         interview,
         preview,
     };
+    let strict_production = controls.strict_production;
     let driver_outcome = if interview && protocol_mode {
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
@@ -529,9 +545,8 @@ fn run_generate(
             recommendations,
             deferred,
         } => {
-            let fail_deferred =
-                deferred_fails(fail_on_deferred || controls.strict_production, &deferred);
-            let check_flag = if controls.strict_production {
+            let fail_deferred = deferred_fails(fail_on_deferred || strict_production, &deferred);
+            let check_flag = if strict_production {
                 "--strict-production"
             } else {
                 "--fail-on-deferred"

@@ -7,5 +7,16 @@
     "outputs.tf": "8cd3334187ba2b89eaec41427e1302287014c4567e777c70b7f3f6c6fd10b398",
     "providers.tf": "d5225c27acedbba0a092ee9c37725fd084a0de9f9bf5d58c078c8423c89f4a80",
     "variables.tf": "dedb22b08823c83d3100202639d7c17249afbd89384d15c99201b5b9b04667ee"
+  },
+  "provider": "gcp",
+  "budget": "balanced",
+  "region": "us-central1",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {
+    "database:pg": {
+      "datastore": "pg",
+      "family": "database",
+      "variable": "db_password"
+    }
   }
 }

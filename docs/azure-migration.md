@@ -64,7 +64,7 @@ ACR repositories that were already unique retain their previous names. When seve
 
 ### Database credentials
 
-The first PostgreSQL or MySQL datastore in the input still uses `var.db_password` for its administrator. Each additional relational database has its own `<database>_admin_password` variable. Supply distinct passwords for all databases. Changing an administrator password updates the existing server in place; update any manually supplied connection strings at the same time.
+In a new deployment, a single PostgreSQL or MySQL datastore uses `var.db_password` for its administrator. When a new deployment starts with multiple relational databases, each has its own `<database>_admin_password` variable. Existing deployments retain their recorded password variables across regeneration; see [Deployment metadata and stable passwords](generated-terraform.md#deployment-metadata-and-stable-passwords). Supply distinct passwords for all databases. Changing an administrator password updates the existing server in place; update any manually supplied connection strings at the same time.
 
 Production applications receive generated connections for a restricted user, `dodeploy_app` (or `dodeploy_application` if the administrator already uses that name). The existing administrator login is preserved so the database server is not replaced. Create the restricted user before deploying the updated applications. Non-production applications retain the previous administrator connection for compatibility.
 

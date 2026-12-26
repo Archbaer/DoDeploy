@@ -4,42 +4,10 @@ fn is_database(datastore: &Datastore) -> bool {
     datastore.engine != DatastoreEngine::Redis
 }
 
-fn identifier(value: &str) -> String {
-    let mut out: String = tf_name(value)
-        .chars()
-        .map(|ch| if ch == '-' { '_' } else { ch })
-        .collect();
-    if out.is_empty() {
-        out.push_str("app");
-    }
-    out
-}
-
-/// The first datastore of each family retains the original password variable.
+/// Use the password variable recorded for this datastore.
 pub(super) fn admin_password_var(ir: &ProjectIR, datastore: &Datastore) -> String {
-    let redis = datastore.engine == DatastoreEngine::Redis;
-    let first = ir
-        .datastores
-        .iter()
-        .find(|item| (item.engine == DatastoreEngine::Redis) == redis);
-    if first.is_some_and(|item| item.name == datastore.name) {
-        return if redis {
-            "redis_password".to_string()
-        } else {
-            "db_password".to_string()
-        };
-    }
-    let base = identifier(&datastore.name);
-    let mut name = if redis {
-        format!("{base}_redis_password")
-    } else {
-        format!("{base}_admin_password")
-    };
-    // Keep the name distinct from fixed variables.
-    if fixed_variables().contains(&name.as_str()) {
-        name.push_str("_generated");
-    }
-    name
+    crate::credentials::password_var(ProviderId::Aws, ir, datastore)
+        .expect("AWS datastores have password variables")
 }
 
 pub(super) fn application_username(ir: &ProjectIR, datastore: &Datastore) -> String {

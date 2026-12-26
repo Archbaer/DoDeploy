@@ -4,7 +4,7 @@ resource "azurerm_postgresql_flexible_server" "pg" {
   resource_group_name           = azurerm_resource_group.main.name
   location                      = azurerm_resource_group.main.location
   administrator_login           = "dodeploy"
-  administrator_password        = var.db_password
+  administrator_password        = var.pg_admin_password
   sku_name                      = "B_Standard_B1ms"
   version                       = "16"
   zone                          = "1"
@@ -53,7 +53,7 @@ resource "azurerm_redis_cache" "cache" {
 resource "terraform_data" "database_password_separation" {
   lifecycle {
     precondition {
-      condition     = nonsensitive(length(distinct([var.db_password, var.mysql_admin_password])) == 2)
+      condition     = nonsensitive(length(distinct([var.pg_admin_password, var.mysql_admin_password])) == 2)
       error_message = "Each Azure database administrator and application user must have a distinct password."
     }
   }

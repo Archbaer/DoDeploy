@@ -7,5 +7,16 @@
     "outputs.tf": "1d8df79803ea3086b9ce467bbc7e1a88d4b83b2a4791ee2a7aabbfff2544e11d",
     "providers.tf": "ff402f495d92269eafab8d573f9bca3167d2c546846ec27d6f0039aa8d2a891a",
     "variables.tf": "28d852b022388203790249b8b19d23223f93a09aa0442bcde3927a41d66be794"
+  },
+  "provider": "aws",
+  "budget": "balanced",
+  "region": "us-east-1",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {
+    "database:db": {
+      "datastore": "db",
+      "family": "database",
+      "variable": "db_password"
+    }
   }
 }

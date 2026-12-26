@@ -7,5 +7,16 @@
     "outputs.tf": "960543675d68520b7d8c64a1f3591c402498032e0e1980b3e06369d96d8a02b9",
     "providers.tf": "6eec4505c0081cd1e7a67ae15066fa8b7d5514a9e5ab1c3e53a2daae55ed8b4b",
     "variables.tf": "f49eb25e26f2a1c180eabb12afc2cec4695c2f59b653627cd4392728b8166862"
+  },
+  "provider": "azure",
+  "budget": "balanced",
+  "region": "eastus",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {
+    "database:db": {
+      "datastore": "db",
+      "family": "database",
+      "variable": "db_password"
+    }
   }
 }

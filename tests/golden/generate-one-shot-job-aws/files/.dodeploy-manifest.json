@@ -7,5 +7,10 @@
     "outputs.tf": "f447738a656c0914fa5a7bf20fcf01b357ddd7d96f40afb108a7895cce9eeb39",
     "providers.tf": "1974bb662b57673905a5c35eaffb013282050b8723bab390d8f9033ac8149cc4",
     "variables.tf": "2b70d15a6208c86e0613702fa1d87c78b78d5f1faf4075fba6fd0775f4dac4df"
-  }
+  },
+  "provider": "aws",
+  "budget": "balanced",
+  "region": "us-east-1",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {}
 }

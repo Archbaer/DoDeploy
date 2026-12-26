@@ -7,5 +7,21 @@
     "outputs.tf": "3236755a57add2c2354ed7b82f895090b7602fe14b075a82abf952d2757bfacc",
     "providers.tf": "ab12293c2594a63a8384407abe6fae18ecd1068dc9e1833c22c6c9f651fff7ae",
     "variables.tf": "d10b6b887bf9571b1c55830326b8fbc7ad642bbba7698ef5f3582c64cb9e0744"
+  },
+  "provider": "aws",
+  "budget": "balanced",
+  "region": "us-east-1",
+  "generatorVersion": "0.6.0",
+  "passwordVariables": {
+    "database:pg": {
+      "datastore": "pg",
+      "family": "database",
+      "variable": "db_password"
+    },
+    "redis:cache": {
+      "datastore": "cache",
+      "family": "redis",
+      "variable": "redis_password"
+    }
   }
 }

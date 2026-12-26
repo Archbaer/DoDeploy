@@ -43,7 +43,7 @@ RDS master usernames must contain 1–16 ASCII letters, digits, or underscores a
 
 RDS and DocumentDB passwords must be printable ASCII and cannot contain `/`, `"`, or `@`. Length limits are 8–128 characters for PostgreSQL, 8–41 for MySQL, and 8–100 for DocumentDB.
 
-The first database uses `db_password`, and the first Redis datastore uses `redis_password`. Each additional database uses `<name>_admin_password`, and each additional Redis datastore uses `<name>_redis_password`. Every datastore must have a distinct password.
+In a new deployment, a single database uses `db_password`, and a single Redis datastore uses `redis_password`. If the deployment starts with multiple databases or caches, each database uses `<name>_admin_password` and each Redis datastore uses `<name>_redis_password`. The output manifest preserves these assignments across regeneration. Every datastore must have a distinct password. See [Deployment metadata and stable passwords](generated-terraform.md#deployment-metadata-and-stable-passwords).
 
 Fargate, EC2, and App Runner applications connect to PostgreSQL and MySQL as `dodeploy_app` (or `dodeploy_app2`, and so on, if the administrator already uses that name). Terraform generates a separate password for each database. To create the user before starting applications:
 

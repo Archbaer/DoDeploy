@@ -426,6 +426,23 @@ fn variables_tf(ir: &ProjectIR, plan: Option<&runtime::Plan<'_>>) -> String {
             "variable \"db_password\" {\n  type        = string\n  sensitive   = true\n  description = \"Root password for managed databases — set via TF_VAR_db_password or a secrets backend\"\n}\n\n",
         );
     }
+    let mut declared = std::collections::BTreeSet::new();
+    for datastore in ir.datastores.iter().filter(|d| runtime::relational(d)) {
+        if let Some(name) = crate::credentials::password_var(ProviderId::Gcp, ir, datastore)
+            && name != "db_password"
+            && declared.insert(name.clone())
+        {
+            out.push_str(&runtime::password_variable(
+                &name,
+                &format!(
+                    "Root password for database {} — set via TF_VAR_{name} or a secrets backend",
+                    datastore.name
+                ),
+                runtime::production(ir),
+            ));
+            out.push('\n');
+        }
+    }
     out.push_str(&builder_vars);
     if let Some(plan) = plan {
         let extra = plan.variables();
@@ -556,8 +573,10 @@ fn datastore_block(
         } else {
             ""
         };
+        let root_password = crate::credentials::password_var(ProviderId::Gcp, ir, datastore)
+            .unwrap_or_else(|| "db_password".to_string());
         let mut out = format!(
-            "resource \"google_sql_database_instance\" \"{label}\" {{\n  name             = {quoted_label}\n  region           = var.region\n  database_version = \"{version}\"{protection}\n\n  settings {{\n    tier              = \"{tier}\"\n    edition           = \"ENTERPRISE\"\n    availability_type = \"{availability}\"{settings_protection}\n\n    backup_configuration {{\n      enabled    = true\n      start_time = \"03:00\"\n      {recovery}\n      transaction_log_retention_days = 7\n      backup_retention_settings {{\n        retained_backups = {retained}\n        retention_unit   = \"COUNT\"\n      }}\n    }}\n\n    ip_configuration {{\n      ipv4_enabled    = false\n      private_network = google_compute_network.main.id{ssl}\n    }}\n  }}\n\n  depends_on = [google_service_networking_connection.private_services]\n\n  root_password = var.db_password{lifecycle}\n}}"
+            "resource \"google_sql_database_instance\" \"{label}\" {{\n  name             = {quoted_label}\n  region           = var.region\n  database_version = \"{version}\"{protection}\n\n  settings {{\n    tier              = \"{tier}\"\n    edition           = \"ENTERPRISE\"\n    availability_type = \"{availability}\"{settings_protection}\n\n    backup_configuration {{\n      enabled    = true\n      start_time = \"03:00\"\n      {recovery}\n      transaction_log_retention_days = 7\n      backup_retention_settings {{\n        retained_backups = {retained}\n        retention_unit   = \"COUNT\"\n      }}\n    }}\n\n    ip_configuration {{\n      ipv4_enabled    = false\n      private_network = google_compute_network.main.id{ssl}\n    }}\n  }}\n\n  depends_on = [google_service_networking_connection.private_services]\n\n  root_password = var.{root_password}{lifecycle}\n}}"
         );
         let extras = plan.database_extras(datastore);
         if !extras.is_empty() {
