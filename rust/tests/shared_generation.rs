@@ -333,6 +333,10 @@ services:
     environment:
       API_TOKEN_FILE: /run/secrets/api_token
       OTHER_TOKEN_FILE: /run/secrets/../invalid
+    secrets: [api_token]
+secrets:
+  api_token:
+    external: true
 "#,
     )
     .unwrap();
@@ -363,8 +367,21 @@ services:
             .collect();
         let other: Vec<_> = deferred
             .iter()
-            .filter(|item| item.contains("\"OTHER_TOKEN_FILE\""))
+            .filter(|item| {
+                item.contains("\"OTHER_TOKEN_FILE\"") && !item.contains("undefined Compose secret")
+            })
             .collect();
+        assert_eq!(
+            deferred
+                .iter()
+                .filter(|item| {
+                    item.contains("\"OTHER_TOKEN_FILE\"")
+                        && item.contains("undefined Compose secret")
+                })
+                .count(),
+            1,
+            "{provider}: {deferred:?}"
+        );
         if provider == "gcp" {
             assert!(api.is_empty(), "{provider}: {deferred:?}");
             assert!(

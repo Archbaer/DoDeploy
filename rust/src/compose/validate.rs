@@ -15,6 +15,7 @@ pub(super) fn validate_compose(root: &Value, issues: &mut Vec<Issue>) -> Compose
                 name: None,
                 services: Vec::new(),
                 volumes: None,
+                secrets: IndexSet::new(),
             };
         }
     };
@@ -109,10 +110,12 @@ pub(super) fn validate_compose(root: &Value, issues: &mut Vec<Issue>) -> Compose
         ));
     }
 
+    let secrets = inputs::declared_secrets(root, issues);
     ComposeFile {
         name,
         services,
         volumes,
+        secrets,
     }
 }
 
@@ -202,6 +205,19 @@ pub(super) fn validate_service(
         .get("deploy")
         .and_then(|value| validate_deploy(path, value, issues));
 
+    let env_files = inputs::parse_env_files(path, mapping, issues);
+    let secret_mounts = inputs::parse_service_secrets(path, mapping, issues);
+    let custom_secret_permissions = mapping
+        .get("secrets")
+        .and_then(Value::as_sequence)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                ["uid", "gid", "mode"]
+                    .iter()
+                    .any(|key| item.get(*key).is_some())
+            })
+        });
+
     if image.is_none() && build.is_none() {
         issues.push(Issue::new(
             path,
@@ -236,6 +252,9 @@ pub(super) fn validate_service(
             })
             .map(str::to_string)
             .collect(),
+        env_files,
+        secret_mounts,
+        custom_secret_permissions,
     }
 }
 

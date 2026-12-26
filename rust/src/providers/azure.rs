@@ -1037,6 +1037,7 @@ struct SecretBinding {
     secret_name: String,
     value: String,
     variable: Option<String>,
+    mount_path: Option<String>,
 }
 
 fn unique_secret_name(raw: &str, used: &mut IndexSet<String>) -> String {
@@ -1132,6 +1133,7 @@ fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
                 secret_name,
                 value: value_expr,
                 variable,
+                mount_path: None,
             });
         }
     }
@@ -1153,9 +1155,41 @@ fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
             secret_name,
             value,
             variable,
+            mount_path: None,
+        });
+    }
+    for (index, mount) in unit.secret_mounts.iter().enumerate() {
+        let env_name = crate::secret_mounts::environment_name(unit, index);
+        let (directory, file) = mount.target.rsplit_once('/').unwrap_or(("", ""));
+        let mountable = !directory.is_empty()
+            && valid_azure_secret_file(file)
+            && !used_secret_names.contains(file);
+        let secret_name = if mountable {
+            used_secret_names.insert(file.to_string());
+            file.to_string()
+        } else {
+            unique_secret_name(&env_name, &mut used_secret_names)
+        };
+        let variable = unique_var_name(&secret_var_base(&unit.name, &env_name), &mut used_vars);
+        bindings.push(SecretBinding {
+            env_name,
+            secret_name,
+            value: format!("var.{variable}"),
+            variable: Some(variable),
+            mount_path: mountable.then(|| mount.target.clone()),
         });
     }
     bindings
+}
+
+fn valid_azure_secret_file(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name.as_bytes()[name.len() - 1].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn secret_section(bindings: &[SecretBinding]) -> String {
@@ -1179,6 +1213,7 @@ fn secret_section(bindings: &[SecretBinding]) -> String {
 fn env_section(ir: &ProjectIR, unit: &ComputeUnit, bindings: &[SecretBinding]) -> String {
     let secret_envs: IndexSet<&str> = bindings
         .iter()
+        .filter(|binding| binding.mount_path.is_none())
         .map(|binding| binding.env_name.as_str())
         .collect();
     let mut blocks = Vec::new();
@@ -1195,7 +1230,10 @@ fn env_section(ir: &ProjectIR, unit: &ComputeUnit, bindings: &[SecretBinding]) -
             connections::env_value(ir, unit, key, value)
         ));
     }
-    for binding in bindings {
+    for binding in bindings
+        .iter()
+        .filter(|binding| binding.mount_path.is_none())
+    {
         blocks.push(format!(
             "      env {{\n        name        = {}\n        secret_name = {}\n      }}",
             quote(&binding.env_name),
@@ -1337,8 +1375,28 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     let command_args = command_args(unit);
     let cpu = size.cpu;
     let memory = size.memory_mb;
+    let mut directories = IndexSet::new();
+    for binding in &bindings {
+        if let Some(path) = &binding.mount_path
+            && let Some((directory, _)) = path.rsplit_once('/')
+        {
+            directories.insert(directory);
+        }
+    }
+    let mut mounts = String::new();
+    for directory in &directories {
+        mounts.push_str(&format!(
+            "\n      volume_mounts {{\n        name = \"dodeploy-secrets\"\n        path = {}\n      }}",
+            quote(directory)
+        ));
+    }
+    let volumes = if directories.is_empty() {
+        ""
+    } else {
+        "\n    volume {\n      name         = \"dodeploy-secrets\"\n      storage_type = \"Secret\"\n    }"
+    };
     format!(
-        "resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {app_name}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"{access}{secrets}\n\n  template {{{min_replicas}\n    container {{\n      name   = {container_name}\n      image  = {image}\n      cpu    = {cpu}\n      memory = \"{memory}Mi\"{command_args}{env}{probes}\n    }}{ca_volume}\n  }}{ingress}\n}}"
+        "resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {app_name}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"{access}{secrets}\n\n  template {{{min_replicas}\n    container {{\n      name   = {container_name}\n      image  = {image}\n      cpu    = {cpu}\n      memory = \"{memory}Mi\"{command_args}{env}{probes}{mounts}\n    }}{ca_volume}{volumes}\n  }}{ingress}\n}}"
     )
 }
 
@@ -1797,6 +1855,29 @@ fn render_with_pending(ir: &ProjectIR) -> RenderResult {
         });
     }
 
+    for unit in ir
+        .compute
+        .iter()
+        .filter(|unit| unit.kind != ComputeKind::Stateful && !unit.secret_mounts.is_empty())
+    {
+        let bindings = secret_bindings(ir, unit);
+        let start = bindings.len() - unit.secret_mounts.len();
+        for (mount, binding) in unit.secret_mounts.iter().zip(&bindings[start..]) {
+            if binding.mount_path.is_none() {
+                result.diagnostics.push(Diagnostic::manual_requirement(
+                    DiagnosticStage::Render,
+                    format!(
+                        "service {}: Compose secret {} is injected as secret environment variable {}; Azure cannot mount it under the requested filename {}; update the application to read this variable",
+                        quote(&unit.name),
+                        quote(&mount.source),
+                        quote(&binding.env_name),
+                        quote(&mount.target)
+                    ),
+                ));
+            }
+        }
+    }
+
     for item in pending {
         if let Some(content) = result.files.get_mut(item.file) {
             if !content.ends_with('\n') {
@@ -2024,6 +2105,7 @@ mod tests {
             healthcheck: None,
             depends_on: Vec::new(),
             execution: None,
+            secret_mounts: Vec::new(),
         }
     }
 

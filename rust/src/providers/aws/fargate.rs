@@ -388,6 +388,21 @@ fn secret_entries(ir: &ProjectIR, units: Vec<usize>, runtime: bool) -> Vec<Secre
             emitted.push(name);
             entries.push(build_secret_spec(ir, unit_idx, key));
         }
+        if !runtime {
+            for index in 0..unit.secret_mounts.len() {
+                let env_name = crate::secret_mounts::environment_name(unit, index);
+                let label = secret_resource_label(&unit.name, &env_name);
+                let var_name = secret_var_name(&unit.name, &env_name);
+                entries.push(SecretSpec {
+                    unit_idx,
+                    key: env_name.clone(),
+                    env_name,
+                    label,
+                    value_expr: format!("var.{var_name}"),
+                    var_name: Some(var_name),
+                });
+            }
+        }
     }
     entries
 }

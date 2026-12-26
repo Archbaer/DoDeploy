@@ -161,7 +161,7 @@ fn default_region() -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Meta {
     pub name: String,
     #[serde(default = "default_region")]
@@ -195,7 +195,7 @@ fn default_public() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Port {
     pub container: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -207,7 +207,7 @@ pub struct Port {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Healthcheck {
     pub command: Vec<String>,
     pub interval_seconds: u32,
@@ -216,7 +216,7 @@ pub struct Healthcheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComputeUnit {
     pub name: String,
     pub source: Source,
@@ -247,10 +247,20 @@ pub struct ComputeUnit {
     pub healthcheck: Option<Healthcheck>,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_mounts: Vec<SecretMount>,
+}
+
+/// A Compose secret delivered to a file in the container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretMount {
+    pub source: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Datastore {
     pub name: String,
     pub engine: DatastoreEngine,
@@ -260,7 +270,7 @@ pub struct Datastore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageNode {
     pub name: String,
     pub kind: StorageKind,
@@ -272,7 +282,7 @@ pub struct StorageNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecurityGroupRule {
     pub from: String,
     pub to: String,
@@ -280,7 +290,7 @@ pub struct SecurityGroupRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkIR {
     pub vpc_cidr: String,
     pub availability_zones: u8,
@@ -434,7 +444,7 @@ fn engine_port(engine: DatastoreEngine) -> Option<u32> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatastoreContract {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -444,7 +454,7 @@ pub struct DatastoreContract {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectIR {
     pub meta: Meta,
     #[serde(default)]
@@ -794,6 +804,7 @@ mod tests {
             }),
             depends_on: Vec::new(),
             execution: None,
+            secret_mounts: Vec::new(),
         }
     }
 

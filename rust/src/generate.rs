@@ -4,7 +4,6 @@ use std::io::Read;
 
 use indexmap::IndexMap;
 
-use crate::compose::normalize_source;
 use crate::interview::{InterviewDriver, InterviewError, InterviewResult, run_interview};
 use crate::ir::{
     Budget, Diagnostic, DiagnosticSeverity, DiagnosticStage, Meta, NetworkIR, ProjectIR,
@@ -101,8 +100,35 @@ fn read_spec(spec_path: &str) -> Result<String, Diagnostic> {
 }
 
 fn parse_spec(content: &str) -> Result<ProjectIR, Diagnostic> {
-    serde_json::from_str(content).map_err(|error| {
-        Diagnostic::error(DiagnosticStage::Spec, format!("invalid spec JSON: {error}"))
+    let error = |message: String| Diagnostic::error(DiagnosticStage::Spec, message);
+    let value: serde_json::Value =
+        serde_json::from_str(content).map_err(|e| error(format!("invalid spec JSON: {e}")))?;
+    let unknown = crate::spec::unknown_fields(&value);
+    if !unknown.is_empty() {
+        return Err(error(format!("invalid spec JSON: {}", unknown.join("; "))));
+    }
+    serde_json::from_str(content).map_err(|e| {
+        // Serde includes unexpected scalar values in some errors. Keep the
+        // location and error category without echoing potentially secret input.
+        let message = e.to_string();
+        let safe = if message.starts_with("unknown variant")
+            || message.starts_with("invalid type")
+            || message.starts_with("invalid value")
+        {
+            let category = message
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(
+                "{category} at line {} column {}; value omitted",
+                e.line(),
+                e.column()
+            )
+        } else {
+            message
+        };
+        error(format!("invalid spec JSON: {safe}"))
     })
 }
 
@@ -172,7 +198,7 @@ fn generate_project_inner(
                         ));
                     }
                 };
-                match normalize_source(&content) {
+                match crate::compose::normalize_source_at(std::path::Path::new(path), &content) {
                     Ok(normalized) => {
                         diagnostics.extend(normalized.diagnostics);
                         normalized.ir
@@ -298,6 +324,18 @@ fn generate_project_inner(
         ir.meta.region = region.trim().to_string();
     }
     let provider = ir.meta.provider;
+    let credential_errors = crate::secret_detection::protect(
+        &mut ir,
+        if from_spec {
+            DiagnosticStage::Spec
+        } else {
+            DiagnosticStage::Normalize
+        },
+    );
+    if !credential_errors.is_empty() {
+        return Ok(error_outcome(Some(provider), credential_errors));
+    }
+
     let loaded_settings = match crate::settings::load(
         options.out_dir,
         controls.settings.as_deref(),

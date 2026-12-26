@@ -100,6 +100,8 @@ Common deferred categories:
 | Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get external setup instructions + TODO in `data.tf`. Azure Postgres/MySQL now emits database resources, delegated subnet/private DNS, and VNet integration; remaining wiring is deferred only where unsupported. |
 | Service discovery / secrets / registries | AWS Cloud Map FQDN rewrite + Secrets Manager + ECR and Azure Container Apps internal FQDN/secret/ACR are rendered; GCP rewrites service addresses and creates Secret Manager and Artifact Registry resources; some target-specific connections remain deferred. |
 
+Direct Compose secret mounts and `env_file` are described in [Compose secrets and environment files](security.md#compose-secrets-and-environment-files).
+
 TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`). On GCP, valid secret files are mounted. On AWS EC2, valid secret files are mounted at their original paths. On AWS Fargate, App Runner, and Azure, secret `_FILE` translation removes the file-path env and injects the base env variable (`DATABASE_DSN`, `REDIS_DSN`, or a sensitive variable); verify the application reads the base variable when not using a file mount.
 
 ### Reporting manual requirements from providers

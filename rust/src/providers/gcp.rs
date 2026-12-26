@@ -852,6 +852,7 @@ mod tests {
             healthcheck: None,
             depends_on: Vec::new(),
             execution: None,
+            secret_mounts: Vec::new(),
         }
     }
 

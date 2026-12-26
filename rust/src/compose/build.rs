@@ -274,6 +274,7 @@ pub(super) fn build_ir(
             }),
             depends_on: unit.depends_on,
             execution: unit.execution,
+            secret_mounts: unit.secret_mounts,
         })
         .collect();
     let mut datastore_contracts = Vec::new();

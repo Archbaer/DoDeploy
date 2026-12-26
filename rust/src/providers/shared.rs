@@ -64,7 +64,11 @@ pub fn find_database_hints(ir: &ProjectIR) -> Vec<String> {
         }
         for value in unit.env.values() {
             if let Some(redacted) = redact_connection_url(value) {
-                hints.push(redacted);
+                if crate::secret_detection::contains_credentials(&redacted) {
+                    hints.push("***".to_string());
+                } else {
+                    hints.push(redacted);
+                }
             }
         }
     }
@@ -128,6 +132,9 @@ fn redact_connection_url(value: &str) -> Option<String> {
             "{prefix}{scheme_text}***@{}{path}{suffix}",
             &authority[index + 1..]
         )),
+        None if crate::secret_detection::contains_credentials(token) => {
+            Some(format!("{prefix}{scheme_text}***{suffix}"))
+        }
         None => Some(format!("{prefix}{scheme_text}{authority}{path}{suffix}")),
     }
 }
@@ -317,6 +324,7 @@ mod tests {
             healthcheck: None,
             depends_on: Vec::new(),
             execution: None,
+            secret_mounts: Vec::new(),
         };
         ProjectIR {
             meta: Meta::new("demo", Source::Compose),

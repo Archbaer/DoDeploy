@@ -349,6 +349,7 @@ fn collect_greenfield(
             healthcheck: None,
             depends_on: Vec::new(),
             execution: None,
+            secret_mounts: Vec::new(),
         });
     }
 
@@ -697,6 +698,7 @@ pub fn run_interview(
                 healthcheck: None,
                 depends_on: Vec::new(),
                 execution: None,
+                secret_mounts: Vec::new(),
             });
             changed = true;
         }

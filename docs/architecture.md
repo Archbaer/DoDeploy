@@ -55,7 +55,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 ## Pipeline
 
 1. **Input selection.** Compose path → parse/validate/normalize. ProjectIR spec (Rust) → read file/stdin and deserialize JSON with defaults. No Compose path in interview → construct an interview-sourced empty IR with project name (`--name`, default `app`).
-2. **Compose validation.** YAML parsed with merge-key support; top-level `services` required and non-empty; each service validates `image`/`build`, `ports` and `expose` short/long forms, `environment` and `labels` map/sequence, `volumes`, `depends_on` list/map keys, `healthcheck`, `command`/`entrypoint`, `profiles`, `deploy.resources.limits` CPU/memory, and basic network/volume shapes. Invalid YAML/shape returns stage `parse` errors.
+2. **Compose validation.** YAML parsed with merge-key support; top-level `services` required and non-empty; each service validates `image`/`build`, `ports` and `expose` short/long forms, `environment` and `labels` map/sequence, `env_file`, service and top-level `secrets`, `volumes`, `depends_on` list/map keys, `healthcheck`, `command`/`entrypoint`, `profiles`, `deploy.resources.limits` CPU/memory, and basic network/volume shapes. Invalid YAML/shape returns stage `parse` errors.
 3. **Normalization.**
    - Services with non-empty `profiles` are ignored with a normalization warning (only default-profile services are deployed).
    - Service images whose basename is `postgres`, `mysql`/`mariadb`, `redis`, or `mongo`/`mongodb` are treated as datastore nodes, not compute; tag becomes version. Datastore env (`POSTGRES_USER`/`POSTGRES_DB`, MySQL/Mongo equivalents) is captured in `datastoreContracts` so later renders reconcile database identity.
@@ -64,7 +64,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
    - Named top-level volumes referenced by services become `shared-volume` storage nodes with `sharedBy`; bind/unnamed mounts warn and are not mapped.
    - Dependencies, URL/DSN env references to other services/datastores, datastore port map (5432/3306/6379/27017), and public ingress derive `NetworkIR` security group rules, `publicIngress`, `loadBalancer`, and `serviceDiscovery`.
    - CPU/memory limits and healthcheck durations parse with warnings on invalid values; normalized IR is validated; project name defaults to `app`.
-4. **Interactive edits or spec.** Interview drivers edit the IR and derive the network again. Spec JSON is deserialized directly; defaults fill missing meta fields and omit network defaults if the object is absent. Specs must provide explicit targets, dependencies/security rules, and network flags they need.
+4. **Interactive edits or spec.** Interview drivers edit the IR and derive the network again. Spec JSON is deserialized directly and unknown fields in any ProjectIR object are rejected with the field path and a suggested correction; arbitrary keys remain allowed in maps such as `env`; defaults fill missing meta fields and omit network defaults if the object is absent. Specs must provide explicit targets, dependencies/security rules, and network flags they need.
 5. **Provider selection and rules.** CLI `--provider`/`--budget` override IR values (non-interactive Compose requires provider; spec uses its meta default unless overridden). Recommendations are computed from provider rule order with no cloud calls.
 6. **Rendering.** The provider renderer builds files and diagnostics from the IR. Secret keys are omitted from env blocks; unsupported states/sections become warnings + TODO lines. Duplicate service labels after Terraform sanitization produce an error diagnostic and abort generation before writes/preview.
 7. **Deferred scan.** Shared generation adds registry outputs when registries exist. Any line containing `TODO(dodeploy)` across rendered files is trimmed into `deferred`, together with explicit manual-requirement diagnostics. `--strict-production` adds warnings and shared production requirements. A non-empty list sets status `deferred`.
@@ -76,7 +76,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 The cloud-neutral IR is camelCase JSON:
 
 - `meta`: `name`, `region`, `source`, `provider`, `budget`.
-- `compute[]`: service name/source/kind, optional AWS `target`, image/buildContext, ports, cpu/memoryMb, env map, secret key list, command/entrypoint arrays, optional healthcheck, dependsOn.
+- `compute[]`: service name/source/kind, optional AWS `target`, image/buildContext, ports, cpu/memoryMb, env map, secret key list, command/entrypoint arrays, optional healthcheck, dependsOn, optional secretMounts (`source`, absolute `target`).
 - `datastores[]`: name, engine, optional version, detected.
 - `storage[]`: name, kind (`shared-volume`, `local-volume`, `static-assets`, `uploads`), source, sharedBy, optional sizeGb.
 - `network`: `vpcCidr`, `availabilityZones`, `publicIngress`, `loadBalancer`, `serviceDiscovery`, `securityGroupRules` (`from`, `to`, `port`).

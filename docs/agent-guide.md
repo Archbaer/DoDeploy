@@ -52,7 +52,7 @@ Only AWS currently exposes explicit target choices. GCP and Azure report empty `
 
 ## One-shot spec
 
-`generate --spec <file|->` reads ProjectIR JSON (file or stdin), implies non-interactive mode, and conflicts with a Compose `PATH`. `--provider` overrides `meta.provider`; `--budget` overrides `meta.budget`; `--name` is not used. Required: top-level `meta.name`. `--spec -` reads stdin.
+`generate --spec <file|->` reads ProjectIR JSON (file or stdin), implies non-interactive mode, and conflicts with a Compose `PATH`. `--provider` overrides `meta.provider`; `--budget` overrides `meta.budget`; `--name` is not used. Required: top-level `meta.name`. `--spec -` reads stdin. Unknown fields in any ProjectIR object are rejected, including nested objects passed through MCP; the error gives the field path and, when possible, a suggested correction. Maps such as `env` accept arbitrary keys. Specs use the same credential detection as Compose files; see [Security model](security.md#secret-handling).
 
 Example spec:
 

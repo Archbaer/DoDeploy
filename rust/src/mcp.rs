@@ -5,7 +5,6 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::capabilities;
-use crate::compose::normalize_source;
 use crate::doctor::run_doctor;
 use crate::generate::{GenerateOptions, GenerateOutcome};
 use crate::ir::{Budget, Diagnostic, ProviderId};
@@ -322,7 +321,7 @@ fn analyze_tool(args: &Map<String, Value>) -> Value {
             );
         }
     };
-    let normalized = match normalize_source(&content) {
+    let normalized = match crate::compose::normalize_source_at(Path::new(path), &content) {
         Ok(normalized) => normalized,
         Err(diagnostics) => {
             let result = CommandResult::new("analyze", CommandStatus::Error)

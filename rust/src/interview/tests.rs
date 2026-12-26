@@ -51,6 +51,7 @@ fn compute_unit(name: &str, kind: ComputeKind) -> ComputeUnit {
         healthcheck: None,
         depends_on: Vec::new(),
         execution: None,
+        secret_mounts: Vec::new(),
     }
 }
 
@@ -348,6 +349,7 @@ fn compose_interview_fills_gaps_and_marks_source_mixed() {
         healthcheck: None,
         depends_on: Vec::new(),
         execution: None,
+        secret_mounts: Vec::new(),
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -396,6 +398,7 @@ fn compose_interview_keeps_source_compose_when_nothing_changes() {
         healthcheck: None,
         depends_on: Vec::new(),
         execution: None,
+        secret_mounts: Vec::new(),
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -440,6 +443,7 @@ fn compose_interview_marks_source_mixed_when_target_changes() {
         healthcheck: None,
         depends_on: Vec::new(),
         execution: None,
+        secret_mounts: Vec::new(),
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -483,6 +487,7 @@ fn compose_interview_drops_declined_managed_datastore() {
         healthcheck: None,
         depends_on: Vec::new(),
         execution: None,
+        secret_mounts: Vec::new(),
     });
     ir.datastores.push(crate::ir::Datastore {
         name: "db".into(),

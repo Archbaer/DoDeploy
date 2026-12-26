@@ -95,7 +95,10 @@ fn find_url_span(value: &str, from: usize) -> Option<(usize, usize)> {
             let end = tail
                 .char_indices()
                 .find_map(|(relative, ch)| {
-                    if in_authority && relative == 0 && ch == '[' {
+                    if in_authority
+                        && ch == '['
+                        && (relative == 0 || tail.as_bytes()[relative - 1] == b'@')
+                    {
                         bracket_depth += 1;
                         return None;
                     }

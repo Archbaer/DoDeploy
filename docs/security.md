@@ -13,6 +13,8 @@ DoDeploy is a local generator and analyzer. Its security-relevant properties are
 
 Compose/interview/spec secrets are represented as **key names** in `ComputeUnit.secrets` plus normal env values in the IR. The key heuristic marks env keys containing `PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`, `DSN`, `PWD`, or `CONNECTION_STRING` (case-insensitive), keys named `URI` or ending in `_URI`, URLs containing passwords, and Docker secret file contracts `*_FILE=/run/secrets/*`.
 
+The same detection applies to Compose, JSON specs, interviews, and MCP. It also detects credentials in IPv6 and malformed URLs, JDBC and libpq connection strings, and JSON or YAML configuration stored in environment variables. Commands, entrypoints, and health checks containing literal credentials are rejected before rendering; the error names only the service and field. Commands may still read credentials at runtime from environment variables or files.
+
 - Renderers omit env entries whose key is in `secrets` from all plain generated environment blocks (Fargate task definitions, EC2 docker commands, App Runner runtime env, Cloud Run env, Container Apps env).
 - AWS renders Secrets Manager secret/version resources, ECS task `secrets`, and a scoped execution-role `secretsmanager:GetSecretValue` policy; Azure renders Container Apps top-level `secret` blocks, sensitive Terraform variables, and env `secret_name` references. On AWS Fargate and Azure, `*_FILE=/run/secrets/*` entries are translated to the base environment variable, and each translation produces a deferred item. Applications that only read files need manual mounting or entrypoint adaptation. AWS rejects conflicting file and direct definitions; Azure reports the conflict as a deferred item. GCP injects or mounts Secret Manager secrets using a dedicated service account per service; see [GCP deployments](gcp.md). App Runner and EC2 still produce `TODO(dodeploy)` secret notes.
 - Secret **values** are not intentionally emitted as literals into HCL: values come from sensitive variables or computed resource attributes (e.g. Redis access key/RDS endpoint). Rust provider tests under `rust/src/providers/*/tests.rs` check sentinel secret values are absent and that service/secret names cannot break out of comments (escaped with JSON/HCL quoting). Names in comments are escaped; labels are sanitized to Terraform labels.
@@ -24,6 +26,19 @@ Compose/interview/spec secrets are represented as **key names** in `ComputeUnit.
 - All providers resolve database connections from the original URL or an unambiguous service configuration. External, ambiguous, or incompatible connections require a separate sensitive Terraform variable.
 - Terraform state will contain sensitive values (including generated passwords) after apply; do not commit state files. With `--budget production`, AWS generates a partial S3 backend with `encrypt = true`, Azure generates a partial Azure backend using Microsoft Entra ID authentication, and GCP generates a partial Cloud Storage backend. Supply the backend settings with `-backend-config`, restrict access, and enable AWS state locking. Azure and GCP backends provide their own state locking. Other budgets use local state unless you configure a backend yourself. See [Remote state](upgrading-to-0.6.0.md#remote-state).
 - The output manifest `.dodeploy-manifest.json` records checksums of generated files. DoDeploy refuses to overwrite modified generated files unless `--force` is supplied.
+
+### Compose secrets and environment files
+
+DoDeploy records a service's Compose `secrets` in `compute[].secretMounts`, including custom targets. If the service already references the same path through a `*_FILE` variable, the existing file-secret translation is preserved. Otherwise:
+
+- GCP Cloud Run mounts the secret as a file. When several secrets share a directory, Cloud Run mounts them in separate directories and reports the changed paths as deferred items.
+- Azure Container Apps mounts a secret volume when the target filename is a valid Azure secret name (lowercase letters, digits, and hyphens). That volume contains all secrets of the same container app. Other filenames are delivered as secret environment variables with a deferred item.
+- AWS Fargate injects the secret as an environment variable and reports a deferred item explaining how to adapt the application.
+- AWS EC2, App Runner, and stateful workloads report manual delivery requirements.
+
+DoDeploy does not read the contents of Compose secret files; supply their values through the generated sensitive Terraform variables. A service secret mount that refers to an undeclared secret is an error. A legacy `*_FILE=/run/secrets/...` reference to an undeclared secret remains supported and produces a deferred item.
+
+`env_file` accepts a path or a list of paths and `{path, required, format}` objects. Relative paths are resolved beside the Compose file. Later files override earlier files, and the service's `environment` overrides all files. Loaded values receive the same secret detection as inline environment variables. Missing optional files are skipped; other unreadable files produce deferred items. Malformed files cause an error that reports the line number without the contents.
 
 ## Generated Terraform defaults
 

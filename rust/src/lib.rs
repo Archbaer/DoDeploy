@@ -1,6 +1,7 @@
 pub mod capabilities;
 pub mod compose;
 pub(crate) mod credentials;
+pub mod secret_detection;
 pub mod deferred;
 pub mod doctor;
 pub mod generate;
@@ -13,5 +14,7 @@ pub(crate) mod regeneration;
 pub mod result;
 pub(crate) mod settings;
 pub(crate) mod terraform;
+mod secret_mounts;
+mod spec;
 pub mod topology;
 pub mod write;

@@ -1577,6 +1577,30 @@ impl<'a> Plan<'a> {
                 .insert(key, binding);
         }
 
+        for mount in &unit.secret_mounts {
+            if self.units[&unit.name]
+                .mounts
+                .iter()
+                .any(|existing| existing.original == mount.target)
+            {
+                self.error(format!(
+                    "service {}: multiple secrets are assigned to file {}; use separate files",
+                    comment(&unit.name),
+                    comment(&mount.target)
+                ));
+                continue;
+            }
+            let key = format!("__compose_secret_{}", mount.target);
+            let secret = self.add_secret(unit, &key, None);
+            let (directory, file) = mount.target.rsplit_once('/').unwrap_or(("", ""));
+            self.units.get_mut(&unit.name).unwrap().mounts.push(Mount {
+                secret,
+                original: mount.target.clone(),
+                directory: directory.to_string(),
+                file: file.to_string(),
+            });
+        }
+
         let reserved: Vec<String> = self.units[&unit.name]
             .env
             .keys()
@@ -1722,7 +1746,18 @@ impl<'a> Plan<'a> {
                     comment(&original),
                     comment(&path)
                 );
-                if hardcoded {
+                if unit
+                    .secret_mounts
+                    .iter()
+                    .any(|mount| mount.target == original)
+                {
+                    self.defer(format!(
+                        "service {}: Cloud Run cannot mount multiple secrets in one directory; secret {} is mounted at {}; update the application to read the mounted path",
+                        comment(&unit.name),
+                        comment(&original),
+                        comment(&path)
+                    ));
+                } else if hardcoded {
                     self.defer(format!(
                         "{message}; update commands that read the original path"
                     ));

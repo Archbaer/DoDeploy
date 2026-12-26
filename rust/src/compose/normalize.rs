@@ -15,6 +15,7 @@ pub(super) struct RawCompute {
     pub(super) entrypoint: Option<Vec<String>>,
     pub(super) healthcheck: Option<RawHealthcheck>,
     pub(super) depends_on: Vec<String>,
+    pub(super) secret_mounts: Vec<crate::ir::SecretMount>,
 }
 
 pub(super) struct RawPort {
@@ -44,6 +45,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
         name,
         services,
         volumes,
+        ..
     } = compose;
     let mut diagnostics = Vec::new();
     let mut compute = Vec::new();
@@ -107,9 +109,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
         let labels = service.labels;
         let secrets = env
             .iter()
-            .filter(|(key, value)| {
-                is_secret_key(key) || is_secret_file_env(key, value) || has_url_credentials(value)
-            })
+            .filter(|(key, value)| crate::secret_detection::is_secret_env(key, value))
             .map(|(key, _)| key.clone())
             .collect();
         let mut ports = Vec::new();
@@ -277,6 +277,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             healthcheck,
             depends_on,
             execution,
+            secret_mounts: service.secret_mounts.clone(),
         });
 
         for volume in &service.volumes {
@@ -455,37 +456,6 @@ pub(super) fn argv_to_vec(argv: Argv, shell_wrap: bool) -> Vec<String> {
             }
         }
     }
-}
-
-pub(super) fn is_secret_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    if [
-        "PASS",
-        "SECRET",
-        "TOKEN",
-        "KEY",
-        "URL",
-        "CRED",
-        "DSN",
-        "PWD",
-        "CONNECTION_STRING",
-    ]
-    .iter()
-    .any(|needle| upper.contains(needle))
-    {
-        return true;
-    }
-    upper == "URI" || upper.ends_with("_URI")
-}
-
-fn has_url_credentials(value: &str) -> bool {
-    crate::topology::parse_urls(value)
-        .iter()
-        .any(|url| url.password.is_some())
-}
-
-fn is_secret_file_env(key: &str, value: &str) -> bool {
-    crate::topology::secret_file_base(key, value).is_some()
 }
 
 fn datastore_contract(

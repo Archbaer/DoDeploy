@@ -300,7 +300,7 @@ fn run_analyze(path: &Option<String>, provider_raw: &str, json: bool) -> ExitCod
         }
     };
 
-    let normalized = match compose::normalize_source(&content) {
+    let normalized = match compose::normalize_source_at(std::path::Path::new(path), &content) {
         Ok(normalized) => normalized,
         Err(diagnostics) => {
             if json {

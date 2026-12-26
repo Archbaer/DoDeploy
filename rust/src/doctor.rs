@@ -1,7 +1,6 @@
 use std::fs;
 use std::process::Command;
 
-use crate::compose::normalize_source;
 use crate::result::CommandCheck;
 
 fn terraform_check() -> CommandCheck {
@@ -115,7 +114,7 @@ pub fn run_doctor(compose_path: Option<&str>) -> Vec<CommandCheck> {
                 return checks;
             }
         };
-        match normalize_source(&compose) {
+        match crate::compose::normalize_source_at(std::path::Path::new(path), &compose) {
             Ok(normalized) => {
                 let services = normalized.ir.compute.len() + normalized.ir.datastores.len();
                 checks.push(CommandCheck {
