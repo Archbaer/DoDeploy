@@ -1,5 +1,10 @@
 use super::*;
+use crate::providers::connections as common;
 use crate::topology::{ParsedUrl, parse_urls};
+
+pub(super) use common::{
+    effective_secret_name, is_file_secret, secret_conflicts, unit_secret_keys,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ConnectionKind {
@@ -78,73 +83,13 @@ fn scheme_matches(scheme: &str, engine: DatastoreEngine) -> bool {
     } else {
         lower.split('+').next().unwrap_or(&lower)
     };
-    match engine {
-        DatastoreEngine::Postgres => matches!(base, "postgres" | "postgresql"),
-        DatastoreEngine::Mysql => matches!(base, "mysql" | "mariadb" | "maria"),
-        DatastoreEngine::Redis => matches!(base, "redis" | "rediss"),
-        DatastoreEngine::Mongodb | DatastoreEngine::Other => {
-            matches!(base, "mongo" | "mongodb" | "mongodb+srv")
+    match common::scheme_engine(base) {
+        Some(DatastoreEngine::Mongodb) => {
+            matches!(engine, DatastoreEngine::Mongodb | DatastoreEngine::Other)
         }
+        Some(expected) => expected == engine,
+        None => false,
     }
-}
-
-pub(super) fn effective_secret_name<'a>(unit: &'a ComputeUnit, key: &'a str) -> &'a str {
-    unit.env
-        .get(key)
-        .and_then(|value| crate::topology::secret_file_base(key, value))
-        .unwrap_or(key)
-}
-
-pub(super) fn is_file_secret(unit: &ComputeUnit, key: &str) -> bool {
-    unit.env
-        .get(key)
-        .is_some_and(|value| crate::topology::secret_file_base(key, value).is_some())
-}
-
-/// Secret keys declared by the unit, including file-based secrets present only in env.
-pub(super) fn unit_secret_keys(unit: &ComputeUnit) -> Vec<&str> {
-    let mut keys: Vec<&str> = Vec::new();
-    for key in &unit.secrets {
-        if !keys.contains(&key.as_str()) {
-            keys.push(key);
-        }
-    }
-    for key in unit.env.keys() {
-        if is_file_secret(unit, key) && !keys.contains(&key.as_str()) {
-            keys.push(key);
-        }
-    }
-    keys
-}
-
-pub(super) fn secret_conflicts(unit: &ComputeUnit) -> Vec<String> {
-    let mut errors = Vec::new();
-    let mut seen: IndexMap<&str, &str> = IndexMap::new();
-    let keys = unit_secret_keys(unit);
-    for &key in &keys {
-        let name = effective_secret_name(unit, key);
-        if let Some(previous) = seen.get(name) {
-            errors.push(format!(
-                "{}: {} and {} both define environment variable {}; keep only one definition",
-                quote(&unit.name),
-                quote(previous),
-                quote(key),
-                quote(name)
-            ));
-        } else {
-            seen.insert(name, key);
-        }
-        if name != key && unit.env.contains_key(name) && !keys.contains(&name) {
-            errors.push(format!(
-                "{}: {} and {} both define environment variable {}; keep only one definition",
-                quote(&unit.name),
-                quote(key),
-                quote(name),
-                quote(name)
-            ));
-        }
-    }
-    errors
 }
 
 #[derive(Debug)]
@@ -169,20 +114,11 @@ pub(super) fn resolve_connection<'a>(
     if let Some(value) = value
         && !is_file_secret(unit, key)
     {
-        let urls = parse_urls(value);
-        if urls.len() != 1 || !value.contains("://") {
+        let Some(url) = common::single_url(value) else {
             return Some(Err(
                 "the original connection value is not a single connection URL".to_string(),
             ));
-        }
-        let url = &urls[0];
-        // Reject prefixes and suffixes that the generic parser would otherwise ignore.
-        let start = offset(value, url.scheme);
-        if start != 0 || value.chars().any(char::is_whitespace) {
-            return Some(Err(
-                "the original connection value is not a single connection URL".to_string(),
-            ));
-        }
+        };
         let Some(datastore) = ir
             .datastores
             .iter()
@@ -199,21 +135,27 @@ pub(super) fn resolve_connection<'a>(
                 quote(&datastore.name)
             )));
         }
-        if let Some((_, query)) = value.split_once('?')
-            && query.split('&').any(|part| {
-                let param = part.split('=').next().unwrap_or(part);
-                matches!(param, "host" | "hostaddr" | "port" | "dbname")
-            })
-        {
+        if common::overrides_connection_target(value) {
             return Some(Err(
                 "the original connection URL overrides its target in query parameters".to_string(),
             ));
         }
+        if value.contains('#') {
+            return Some(Err(
+                "the original connection URL contains an unsupported fragment".to_string(),
+            ));
+        }
+        let path = url.path.strip_prefix('/').unwrap_or(url.path);
+        let path = path.strip_suffix('/').unwrap_or(path);
+        if path.contains('/') {
+            return Some(Err(
+                "the original connection URL contains an unsupported database path".to_string(),
+            ));
+        }
         let mut redis_index = None;
         if kind == ConnectionKind::Redis {
-            let path = url.path.trim_matches('/');
             if !path.is_empty() {
-                match path.parse::<u16>() {
+                match common::numeric_redis_index(path).ok_or(()) {
                     Ok(index) if index <= 15 => redis_index = Some(index),
                     _ => {
                         return Some(Err(
@@ -285,22 +227,23 @@ pub(super) fn resolve_connection<'a>(
         );
     }
 
-    let dependencies: Vec<&Datastore> = candidates
-        .iter()
-        .copied()
-        .filter(|datastore| unit.depends_on.contains(&datastore.name))
-        .collect();
-    let selected = match dependencies.as_slice() {
-        [only] => Ok(*only),
-        [] => match candidates.as_slice() {
-            [only] => Ok(*only),
-            [] => Err("no compatible managed datastore is declared".to_string()),
-            _ => Err(
+    let dependencies = common::dependent_datastores(ir, unit, |d| kind.accepts(d.engine));
+    let selected = if dependencies.is_empty() {
+        match common::unique_datastore(candidates) {
+            common::Selection::One(only) => Ok(only),
+            common::Selection::None => {
+                Err("no compatible managed datastore is declared".to_string())
+            }
+            common::Selection::Multiple => Err(
                 "multiple compatible datastores exist and the service does not identify one"
                     .to_string(),
             ),
-        },
-        _ => Err("the service depends on multiple compatible datastores".to_string()),
+        }
+    } else {
+        match common::unique_datastore(dependencies) {
+            common::Selection::One(only) => Ok(only),
+            _ => Err("the service depends on multiple compatible datastores".to_string()),
+        }
     };
     Some(selected.map(|datastore| ResolvedConnection {
         datastore,
@@ -309,28 +252,11 @@ pub(super) fn resolve_connection<'a>(
 }
 
 pub(super) fn host_prefix(key: &str) -> Option<String> {
-    let upper = key.to_ascii_uppercase();
-    if upper == "HOST" || upper == "HOSTNAME" {
-        return Some(String::new());
-    }
-    if upper == "PGHOST" {
-        return Some("PG".to_string());
-    }
-    upper
-        .strip_suffix("_HOSTNAME")
-        .or_else(|| upper.strip_suffix("_HOST"))
-        .map(str::to_string)
+    common::host_prefix(key).map(str::to_ascii_uppercase)
 }
 
 fn port_prefix(key: &str) -> Option<String> {
-    let upper = key.to_ascii_uppercase();
-    if upper == "PGPORT" {
-        return Some("PG".to_string());
-    }
-    if upper == "PORT" {
-        return Some(String::new());
-    }
-    upper.strip_suffix("_PORT").map(str::to_string)
+    common::port_prefix(key).map(str::to_ascii_uppercase)
 }
 
 pub(super) fn discovery_service_name(name: &str) -> String {

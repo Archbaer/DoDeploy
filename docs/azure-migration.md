@@ -139,4 +139,6 @@ Azure Container Apps terminate TLS and the generated ingress disables insecure c
 
 ### File-based secrets
 
+If a service defines both a file secret and its direct environment variable, Azure keeps the first file secret and emits a deferred item reporting the conflict. Remove one definition before deploying.
+
 The AzureRM 4 provider cannot map individual secrets to arbitrary file names in a secret volume. DoDeploy therefore injects each translated secret as an environment variable and emits a `TODO(dodeploy)` item. Confirm that the application reads that variable. If it requires the original file, adapt the application entrypoint or add secret-file mounting through a supported deployment mechanism before removing the item.

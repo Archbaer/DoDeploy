@@ -15,6 +15,7 @@ Current state: the Rust CLI in `rust/` is the implementation; package version is
 | Interactive TTY and NDJSON interview behavior | [interview.md](interview.md) |
 | Provider recommendations, renderer mappings, limitations | [providers.md](providers.md) |
 | AWS deployment and migration | [aws.md](aws.md) |
+| Azure deployment and migration | [azure-migration.md](azure-migration.md) |
 | GCP deployment, production settings, and upgrades | [gcp.md](gcp.md) |
 | Files, resources, variables, TODO/deferred behavior | [generated-terraform.md](generated-terraform.md) |
 | Pipeline, IR, module layout, parity design | [architecture.md](architecture.md) |

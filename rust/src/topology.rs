@@ -65,6 +65,17 @@ fn parse_raw_url(raw: &str) -> Option<ParsedUrl<'_>> {
     })
 }
 
+/// Locate every URL in a value, preserving the byte offsets of the original text.
+pub(crate) fn url_spans(value: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    while let Some((start, end)) = find_url_span(value, offset) {
+        spans.push((start, end));
+        offset = end;
+    }
+    spans
+}
+
 fn find_url_span(value: &str, from: usize) -> Option<(usize, usize)> {
     let mut offset = from;
     while let Some(index) = value[offset..].find("://") {

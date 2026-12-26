@@ -1,12 +1,14 @@
 # Upgrading from 0.5.0 to 0.6.0
 
+Read this guide together with the provider-specific instructions: [AWS](aws.md#upgrading-an-existing-aws-deployment), [Azure](azure-migration.md), and [GCP](gcp.md#upgrading-existing-gcp-deployments).
+
 DoDeploy 0.6.0 changes generated infrastructure and protects existing output files. **Do not apply regenerated Terraform directly to an existing deployment.** Several changes can replace databases, caches, networks, or storage. Generate into a separate directory, compare the files, take backups, and review a saved Terraform plan before applying anything.
 
 ## Prepare the upgrade
 
 1. Commit or copy the existing Terraform configuration, including manual edits, `.terraform.lock.hcl`, variable files, and backend configuration.
 2. Back up Terraform state securely. For local state, run `terraform state pull > state-backup.json` in the existing deployment directory and restrict access to the backup because state can contain secrets. For remote state, retain a recoverable version from the backend.
-3. Take and verify backups of every database, cache, and storage bucket. AWS RDS and DocumentDB snapshots, Azure database backups, and Redis snapshots or exports should be restorable before you continue.
+3. Take and verify backups of every database, cache, and storage bucket. AWS RDS and DocumentDB snapshots, Azure database backups, GCP Cloud SQL backups, and Redis snapshots or exports should be restorable before you continue.
 4. Record the current Terraform addresses with `terraform state list`.
 5. Generate the new configuration into an empty directory using the same provider and budget:
 
@@ -36,7 +38,10 @@ DoDeploy 0.6.0 changes generated infrastructure and protects existing output fil
 | AWS S3 | Bucket names include a random suffix. | Preserve the existing bucket name and manage the existing bucket deliberately; a renamed bucket creates a new bucket and requires copying objects. |
 | AWS subnet groups | Subnet groups now use scoped names. | Check the plan for replacement of subnet groups and dependent resources. |
 | Azure | Resource groups, virtual networks, subnets, Container Apps environments, databases, and caches use new names. Databases use delegated subnets and private DNS. | Prefer a separate deployment and migrate data. Renaming an Azure resource group or database server replaces it. |
-| GCP | The standard database and cache addresses are unchanged from 0.5.0. | Still review the complete plan for changes to each resource. |
+| AWS DocumentDB | Storage encryption, backups, and final snapshots are enabled. | Migrate an existing unencrypted cluster through an encrypted snapshot copy or a separate deployment. |
+| AWS and Azure environments | Production defaults `environment` to `prod`; earlier runtime-topology configurations defaulted to `dev`. | Set `environment = "dev"` to retain names from those earlier configurations, or migrate to the new production names. |
+| Azure Container Apps | Production Redis becomes private, and new Container Apps environments use workload profiles and delegated subnets. | Follow [Azure deployment and migration](azure-migration.md). Set `azure_legacy_container_apps = true` to retain an existing Consumption-only environment. |
+| GCP | Standard database and cache addresses are unchanged from 0.5.0. Production Redis uses Standard HA, AUTH, and TLS; Cloud SQL uses regional HA and TLS. Cloud Run uses dedicated service accounts. | Follow [GCP upgrades](gcp.md#upgrading-existing-gcp-deployments). Changing an existing Basic Redis instance to production Standard HA or enabling TLS replaces it. |
 
 If a later 0.6.0 configuration enables encryption on an existing unencrypted AWS database, plan a separate migration: create a snapshot, copy it with encryption, restore the encrypted copy, and switch the application to the restored database.
 
@@ -89,6 +94,16 @@ moved {
 
 This only changes the Terraform address. The old and new subnets have different names and address ranges, so also preserve the old subnet's physical settings if you intend to retain it. Check the plan for replacements.
 
+## Remote state
+
+Create and secure the destination backend before initializing production Terraform. Use a separate backend location for each deployment.
+
+- **AWS:** The S3 backend enables encryption. Supply the bucket, key, and region, and enable locking with `use_lockfile=true` on Terraform 1.10 or later, or with `dynamodb_table` on Terraform 1.9. See [AWS production settings](aws.md#production-settings).
+- **Azure:** The backend uses Microsoft Entra ID authentication. Grant the deployment identity access to the state container. Azure Storage encrypts state and uses blob leases for locking. See [Azure remote state](azure-migration.md#remote-state).
+- **GCP:** Create a private, versioned Cloud Storage bucket and supply its name. Cloud Storage encrypts state and the GCS backend locks it. See [GCP remote state](gcp.md#remote-state).
+
+If the existing deployment already uses the same remote backend, reinitialize it with that location. If it uses local state, use `terraform init -migrate-state` with the new backend settings. Confirm that `terraform state list` shows the existing resources before planning the upgrade.
+
 ## Adopt the new output manifest
 
 DoDeploy 0.6.0 writes `.dodeploy-manifest.json` alongside generated Terraform. Commit this manifest with the generated files.
@@ -103,6 +118,10 @@ DoDeploy 0.6.0 writes `.dodeploy-manifest.json` alongside generated Terraform. C
 - Discarded datastore commands, entrypoints, and configuration or initialization mounts now produce warnings and deferred items.
 - `--fail-on-deferred` also fails for these explicit manual requirements.
 - `--strict-production` fails when any deferred item, warning, or shared production requirement remains.
+- Database and Redis connections are resolved from the original URL or an unambiguous service configuration. External, ambiguous, or incompatible connections require a user-supplied sensitive Terraform variable. Review the new variables before applying.
+- AWS Fargate and Azure translate file secrets into environment variables and report each translation. GCP mounts valid file secrets. AWS rejects conflicting definitions of a file secret and its direct variable; Azure reports such conflicts as deferred items.
+- AWS and Azure production applications use restricted database users that must be created before starting the applications. AWS creates these users for Fargate applications in every budget. Supply the separate database and cache passwords declared in `variables.tf`.
+- Published images and digest pins are preserved. Local builds still require publishing images before deploying applications.
 - Generated configurations expose container registry URLs through `dodeploy_container_registries` or existing provider-specific outputs.
 
 ## Database initialization and deployment order
@@ -116,9 +135,10 @@ Managed databases do not run Compose initialization mounts or custom datastore c
    terraform output
    ```
 
-   Include a `-target` argument for every registry, or use `azurerm_container_registry.main` on Azure. Targeted applies are intended only for this initial stage.
+   Include a `-target` argument for every registry, or use `azurerm_container_registry.main` on Azure or `google_artifact_registry_repository.dodeploy` on GCP. Targeted applies are intended only for this initial stage.
 2. Build each image with its original Dockerfile, target, and build arguments, then push it to the registry.
 3. Create databases and networking before starting applications. You can target the database resources in the same way, then run schema initialization and application migrations through a private connection, such as a bastion host or a one-off task inside the network. Restore existing data when migrating.
+   Create restricted application users as described in [AWS](aws.md#database-credentials-and-validation) and [Azure](azure-migration.md#staged-deployment-and-database-users). On GCP, review the privileges of Cloud SQL users and configure production Redis clients to trust the mounted CA certificate; see [GCP](gcp.md#databases-and-service-discovery).
 4. Configure equivalent database parameters and Redis eviction or persistence settings using the cloud provider's parameter or configuration resources.
 5. Run a full `terraform plan`, review it, and run `terraform apply` to deploy the applications. Verify application health and database access.
 

@@ -956,14 +956,7 @@ fn service_rewrite_target<'a>(
     })
 }
 
-fn url_suffix(raw: &str) -> &str {
-    let Some(scheme_end) = raw.find("://") else {
-        return "";
-    };
-    let rest = &raw[scheme_end + 3..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    &rest[authority_end..]
-}
+use crate::providers::connections::url_suffix;
 
 fn rewrite_env_value(ir: &ProjectIR, unit: &ComputeUnit, value: &str) -> String {
     connections::rewrite_urls(ir, unit, value)
@@ -1037,14 +1030,7 @@ fn unique_var_name(raw: &str, used: &mut IndexSet<String>) -> String {
     ) {
         base.push_str("_secret");
     }
-    let mut candidate = base.clone();
-    let mut suffix = 2;
-    while used.contains(&candidate) {
-        candidate = format!("{base}_{suffix}");
-        suffix += 1;
-    }
-    used.insert(candidate.clone());
-    candidate
+    crate::providers::connections::allocate_variable(&base, used)
 }
 
 fn synthesized_secret(
@@ -1645,6 +1631,20 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         return result;
     }
     let mut pending = connections::connection_issues(ir);
+    for unit in ir
+        .compute
+        .iter()
+        .filter(|unit| unit.kind != ComputeKind::Stateful)
+    {
+        for conflict in crate::providers::connections::secret_conflicts(unit) {
+            pending.push(connections::Pending {
+                file: "compute.tf",
+                message: format!(
+                    "{conflict}; Azure keeps the first file secret for each translated variable and ignores other definitions of that variable"
+                ),
+            });
+        }
+    }
     let production = ir.meta.budget == Budget::Production;
 
     if production {

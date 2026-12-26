@@ -152,12 +152,40 @@ pub fn add_registry_outputs(files: &mut IndexMap<String, String>) {
     target.push_str(&output);
 }
 
+fn message_text(item: &str) -> &str {
+    let item = item.trim();
+    let item = item
+        .strip_prefix('#')
+        .or_else(|| item.strip_prefix("//"))
+        .unwrap_or(item)
+        .trim_start();
+    item.strip_prefix("TODO(dodeploy):").unwrap_or(item).trim()
+}
+
+fn contains(deferred: &[String], item: &str) -> bool {
+    let message = message_text(item);
+    deferred
+        .iter()
+        .any(|existing| message_text(existing) == message)
+}
+
 fn push(deferred: &mut Vec<String>, message: impl AsRef<str>) {
     let message = message.as_ref().replace('\r', "\\r").replace('\n', "\\n");
     let item = format!("# TODO(dodeploy): {message}");
-    if !deferred.contains(&item) {
+    if !contains(deferred, &item) {
         deferred.push(item);
     }
+}
+
+/// Match a complete Terraform address without matching another address that
+/// merely starts with the same characters.
+fn mentions_address(item: &str, address: &str) -> bool {
+    item.match_indices(address).any(|(start, _)| {
+        let before = item[..start].chars().next_back();
+        let after = item[start + address.len()..].chars().next();
+        let identifier = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
+        !before.is_some_and(identifier) && !after.is_some_and(identifier)
+    })
 }
 
 pub fn collect(
@@ -167,13 +195,17 @@ pub fn collect(
     diagnostics: &[Diagnostic],
     strict: bool,
 ) -> Vec<String> {
-    let mut deferred: Vec<String> = files
+    let mut deferred: Vec<String> = Vec::new();
+    for line in files
         .values()
         .flat_map(|content| content.split('\n'))
         .filter(|line| line.contains("TODO(dodeploy)"))
         .map(str::trim)
-        .map(str::to_string)
-        .collect();
+    {
+        if !contains(&deferred, line) {
+            deferred.push(line.to_string());
+        }
+    }
 
     for diagnostic in diagnostics {
         if diagnostic.is_manual_requirement() {
@@ -184,15 +216,21 @@ pub fn collect(
         return deferred;
     }
 
+    let registries = registries(files);
     for diagnostic in diagnostics {
         if diagnostic.severity == DiagnosticSeverity::Warning && !diagnostic.is_manual_requirement()
         {
+            if image_warning_reported(ir, provider, &diagnostic.message, &deferred) {
+                continue;
+            }
             push(&mut deferred, &diagnostic.message);
         }
     }
 
-    let registries = registries(files);
     for (address, _) in &registries {
+        if registry_reported(ir, provider, address, &deferred) {
+            continue;
+        }
         push(
             &mut deferred,
             format!(
@@ -251,6 +289,16 @@ pub fn collect(
 
         for (key, value) in &unit.env {
             if let Some(base) = crate::topology::secret_file_base(key, value) {
+                if provider == ProviderId::Gcp
+                    && crate::providers::gcp::mounts_file_secret(unit, value)
+                {
+                    // Cloud Run preserves the file contract. Relocated mounts and
+                    // unresolved connections already produce their own requirements.
+                    continue;
+                }
+                if file_secret_reported(provider, &name, key, base, &deferred) {
+                    continue;
+                }
                 push(
                     &mut deferred,
                     format!(
@@ -283,6 +331,15 @@ pub fn collect(
 
     for datastore in &ir.datastores {
         if datastore.engine != DatastoreEngine::Redis {
+            let name = quote(&datastore.name);
+            let reported = deferred.iter().any(|item| {
+                message_text(item).starts_with(&format!(
+                    "initialize the schema and transfer required settings for datastore {name}; run database migrations"
+                ))
+            });
+            if reported {
+                continue;
+            }
             push(
                 &mut deferred,
                 format!(
@@ -312,17 +369,143 @@ pub fn collect(
         }
     }
 
-    for content in files.values() {
-        for line in content.lines() {
+    let backend_reported = deferred.iter().any(|item| {
+        let message = message_text(item);
+        message.starts_with("initialize the S3 backend with state locking")
+            || message.starts_with("configure the Azure remote state backend")
+    });
+    let has_backend = files.values().any(|content| {
+        content.lines().any(|line| {
             let trimmed = line.trim();
-            if trimmed.starts_with("backend ") && trimmed.ends_with("{}") {
-                push(
-                    &mut deferred,
-                    "configure the partial Terraform backend with encrypted, access-controlled state and state locking",
-                );
-            }
-        }
+            trimmed.starts_with("backend \"") && (trimmed.ends_with('{') || trimmed.ends_with("{}"))
+        })
+    });
+    if has_backend && !backend_reported {
+        push(
+            &mut deferred,
+            "configure the partial Terraform backend with encrypted, access-controlled state and state locking",
+        );
     }
 
     deferred
+}
+
+fn file_secret_reported(
+    provider: ProviderId,
+    service: &str,
+    key: &str,
+    base: &str,
+    deferred: &[String],
+) -> bool {
+    let key = quote(key);
+    let base = quote(base);
+    let prefixes = match provider {
+        ProviderId::Aws => vec![format!(
+            "{service}: file secret {key} is translated to environment variable {base};"
+        )],
+        ProviderId::Azure => vec![format!(
+            "service {service}: {key} translated from a file secret to environment variable {base};"
+        )],
+        ProviderId::Gcp => vec![format!(
+            "service {service} variable {key}: secret file cannot be mounted; translated to environment variable {base};"
+        )],
+    };
+    deferred.iter().any(|item| {
+        let message = message_text(item);
+        prefixes.iter().any(|prefix| message.starts_with(prefix))
+    })
+}
+
+fn registry_reported(
+    ir: &ProjectIR,
+    provider: ProviderId,
+    address: &str,
+    deferred: &[String],
+) -> bool {
+    match provider {
+        ProviderId::Aws => deferred.iter().any(|item| {
+            message_text(item).starts_with(&format!("create {address} first, then build and push"))
+        }),
+        ProviderId::Azure => ir.compute.iter().any(|unit| {
+            deferred.iter().any(|item| {
+                let message = message_text(item);
+                message.starts_with(&format!(
+                    "service {}: build and push image to ACR repository ",
+                    quote(&unit.name)
+                )) && mentions_address(message, address)
+            })
+        }),
+        ProviderId::Gcp => ir.compute.iter().any(|unit| {
+            let expected = format!(
+                "service {}: build and push the published image, then set TF_VAR_{}_image",
+                quote(&unit.name),
+                tf_name(&unit.name)
+            );
+            deferred.iter().any(|item| message_text(item) == expected)
+        }),
+    }
+}
+
+fn image_warning_reported(
+    ir: &ProjectIR,
+    provider: ProviderId,
+    message: &str,
+    deferred: &[String],
+) -> bool {
+    ir.compute.iter().any(|unit| {
+        let Some(image) = &unit.image else {
+            return false;
+        };
+        let name = quote(&unit.name);
+        let label = tf_name(&unit.name);
+        match provider {
+            ProviderId::Aws => {
+                let address = format!("aws_ecr_repository.{label}");
+                let expected = format!(
+                    "{name}: image {} is mapped to ECR repository {}; push the image to that repository before starting the service",
+                    quote(image),
+                    quote(&address)
+                );
+                message == expected
+                    && deferred.iter().any(|item| {
+                        message_text(item)
+                            .starts_with(&format!("create {address} first, then build and push"))
+                    })
+            }
+            ProviderId::Gcp => {
+                let expected = format!(
+                    "service {name}: image {} requires a published image; set TF_VAR_{label}_image",
+                    quote(image)
+                );
+                message == expected
+                    && deferred.iter().any(|item| {
+                        message_text(item)
+                            == format!(
+                                "service {name}: build and push the published image, then set TF_VAR_{label}_image"
+                            )
+                    })
+            }
+            ProviderId::Azure => false,
+        }
+    })
+}
+
+/// Remove repeated warnings while retaining the requirement that blocks deployment.
+pub(crate) fn deduplicate_diagnostics(diagnostics: &mut Vec<Diagnostic>) {
+    let mut result: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
+    for diagnostic in diagnostics.drain(..) {
+        if diagnostic.severity == DiagnosticSeverity::Warning
+            && let Some(existing) = result.iter_mut().find(|existing| {
+                existing.severity == DiagnosticSeverity::Warning
+                    && existing.message == diagnostic.message
+            })
+        {
+            if diagnostic.is_manual_requirement() && !existing.is_manual_requirement() {
+                *existing = diagnostic;
+            }
+            continue;
+        }
+        result.push(diagnostic);
+    }
+    *diagnostics = result;
 }

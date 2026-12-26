@@ -10,11 +10,3 @@ output "db_pg_address" {
 output "cache_cache_address" {
   value = aws_elasticache_replication_group.cache.primary_endpoint_address
 }
-
-output "dodeploy_container_registries" {
-  description = "Container registries to which images must be pushed before deploying applications."
-  value = {
-    "aws_ecr_repository.metrics" = aws_ecr_repository.metrics.repository_url
-    "aws_ecr_repository.blob"    = aws_ecr_repository.blob.repository_url
-  }
-}

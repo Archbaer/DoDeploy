@@ -302,3 +302,216 @@ fn mcp_supports_strict_production_and_forced_writes() {
     .unwrap();
     assert_eq!(strict["status"], "deferred");
 }
+
+#[test]
+fn strict_checks_report_file_secret_delivery_once_per_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("compose.yaml");
+    fs::write(
+        &input,
+        r#"
+services:
+  api:
+    image: ghcr.io/example/api:1.0
+    environment:
+      API_TOKEN_FILE: /run/secrets/api_token
+      OTHER_TOKEN_FILE: /run/secrets/../invalid
+"#,
+    )
+    .unwrap();
+
+    for provider in ["aws", "azure", "gcp"] {
+        let (status, result) = run(&[
+            "generate",
+            input.to_str().unwrap(),
+            "--provider",
+            provider,
+            "--budget",
+            "balanced",
+            "--no-interview",
+            "--preview",
+            "--json",
+            "--strict-production",
+        ]);
+        assert_eq!(status, 1, "{provider}: {result}");
+        let deferred: Vec<&str> = result["deferred"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        let api: Vec<_> = deferred
+            .iter()
+            .filter(|item| item.contains("\"API_TOKEN_FILE\""))
+            .collect();
+        let other: Vec<_> = deferred
+            .iter()
+            .filter(|item| item.contains("\"OTHER_TOKEN_FILE\""))
+            .collect();
+        if provider == "gcp" {
+            assert!(api.is_empty(), "{provider}: {deferred:?}");
+            assert!(
+                result["preview"]["compute.tf"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mount_path")
+            );
+        } else {
+            assert_eq!(api.len(), 1, "{provider}: {deferred:?}");
+        }
+        assert_eq!(other.len(), 1, "{provider}: {deferred:?}");
+        let unique: std::collections::BTreeSet<_> = deferred.iter().collect();
+        assert_eq!(unique.len(), deferred.len(), "{provider}: {deferred:?}");
+    }
+}
+
+#[test]
+fn relocated_gcp_secret_files_report_only_the_changed_paths() {
+    let (status, result) = run(&[
+        "generate",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/compose/fixtures/minishop.yaml"
+        ),
+        "--provider",
+        "gcp",
+        "--budget",
+        "production",
+        "--no-interview",
+        "--preview",
+        "--json",
+        "--strict-production",
+    ]);
+    assert_eq!(status, 1, "{result}");
+    let deferred = result["deferred"].to_string();
+    assert!(!deferred.contains("confirm how secret"), "{deferred}");
+    assert!(
+        deferred.contains("Cloud Run cannot mount multiple secrets in one directory"),
+        "{deferred}"
+    );
+    assert!(
+        deferred.contains("configure the partial Terraform backend"),
+        "{deferred}"
+    );
+}
+
+#[test]
+fn connection_resolution_preserves_external_and_ambiguous_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("compose.yaml");
+    for (connection, synthesized) in [
+        ("postgres://shop:SyntheticSecret@second:5432/shop", true),
+        (
+            "postgres://shop:SyntheticSecret@external.example.com:5432/shop",
+            false,
+        ),
+        (
+            "postgres://shop:SyntheticSecret@second:5432/shop,extra",
+            false,
+        ),
+        (
+            "postgres://shop:SyntheticSecret@second:5432/shop?host=external.example.com",
+            false,
+        ),
+    ] {
+        fs::write(
+            &input,
+            format!(
+                r#"
+services:
+  api:
+    image: ghcr.io/example/api:1.0
+    environment:
+      DATABASE_DSN: "{connection}"
+    depends_on: [first, second]
+  first:
+    image: mysql:8.0
+  second:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_DB: shop
+"#
+            ),
+        )
+        .unwrap();
+        for provider in ["aws", "azure", "gcp"] {
+            let (_, result) = run(&[
+                "generate",
+                input.to_str().unwrap(),
+                "--provider",
+                provider,
+                "--budget",
+                "balanced",
+                "--no-interview",
+                "--preview",
+                "--json",
+            ]);
+            let files = result["preview"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{provider}: {result}"));
+            let output = files
+                .values()
+                .map(|value| value.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!output.contains("SyntheticSecret"), "{provider}: {result}");
+            let target = match provider {
+                "aws" => "aws_db_instance.second.address",
+                "azure" => "azurerm_postgresql_flexible_server.second.fqdn",
+                _ => "google_sql_database_instance.second.private_ip_address",
+            };
+            let connection_found = output
+                .lines()
+                .any(|line| line.contains("postgres://") && line.contains(target));
+            assert_eq!(
+                connection_found, synthesized,
+                "{provider}: {connection}: {result}"
+            );
+            if !synthesized {
+                assert!(
+                    result["deferred"].to_string().contains("DATABASE_DSN"),
+                    "{provider}: {connection}: {result}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicting_secret_definitions_are_reported_on_aws_and_azure() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("compose.yaml");
+    fs::write(
+        &input,
+        r#"
+services:
+  api:
+    image: ghcr.io/example/api:1.0
+    environment:
+      API_TOKEN_FILE: /run/secrets/api_token
+      API_TOKEN: SyntheticSecret
+"#,
+    )
+    .unwrap();
+    for provider in ["aws", "azure"] {
+        let (status, result) = run(&[
+            "generate",
+            input.to_str().unwrap(),
+            "--provider",
+            provider,
+            "--no-interview",
+            "--preview",
+            "--json",
+            "--fail-on-deferred",
+        ]);
+        assert_eq!(status, 1, "{provider}: {result}");
+        assert!(
+            result["diagnostics"]
+                .to_string()
+                .contains("both define environment variable"),
+            "{provider}: {result}"
+        );
+        assert!(!result.to_string().contains("SyntheticSecret"));
+    }
+}

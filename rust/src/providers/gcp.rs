@@ -640,6 +640,10 @@ fn outputs_tf(ir: &ProjectIR) -> String {
     format!("{HEADER}{}", lines.join("\n\n"))
 }
 
+pub(crate) fn mounts_file_secret(unit: &ComputeUnit, path: &str) -> bool {
+    runtime::mounts_file_secret(unit, path)
+}
+
 pub fn render(ir: &ProjectIR) -> RenderResult {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for datastore in ir.datastores.iter().filter(|datastore| {

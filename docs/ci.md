@@ -4,7 +4,7 @@ Workflows live in `.github/workflows/`. CI validates the Rust CLI and generated 
 
 ## CI (`ci.yml`)
 
-Triggers: pushes to `main` and pull requests. Top-level permission: `read-all`.
+Triggers: pushes to `main`, pushes to integration branches named `cursor/integrate-*`, and pull requests. Top-level permission: `read-all`.
 
 | Job | Environment | What it runs |
 | --- | --- | --- |

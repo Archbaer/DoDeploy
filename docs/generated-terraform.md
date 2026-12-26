@@ -8,7 +8,7 @@ Default output directory: `dodeploy-infra` (`-o/--out` overrides). Always emitte
 
 | File | Contents |
 | --- | --- |
-| `providers.tf` | Terraform required provider constraints and provider block: AWS `hashicorp/aws ~> 5.0`, GCP `hashicorp/google ~> 6.0`, Azure `hashicorp/azurerm ~> 4.0` (+ `hashicorp/random ~> 3.0` when AWS/Azure naming uses `random_id`). AWS/GCP pass `var.region`; Azure has `features {}`. `Budget::production` adds partial `backend "s3" {}`/`backend "gcs" {}`/`backend "azurerm" {}`. |
+| `providers.tf` | Terraform required provider constraints and provider block: AWS `hashicorp/aws ~> 5.0`, GCP `hashicorp/google ~> 6.0`, Azure `hashicorp/azurerm ~> 4.0` (+ `hashicorp/random ~> 3.0` when AWS/Azure naming uses `random_id`). AWS/GCP pass `var.region`; Azure has `features {}`. `Budget::production` adds a partial S3, Cloud Storage, or Azure backend; see [Remote state](upgrading-to-0.6.0.md#remote-state). |
 | `variables.tf` | `project_name` (default `meta.name`), `region` (default `meta.region`), `vpc_cidr` (default `10.0.0.0/16`), required sensitive `db_password` with **no default**, plus AWS/Azure `environment`, AWS `redis_password`/`certificate_arn`/`alarm_email`, per-secret sensitive variables for provider secret injection, and `<label>_image` variables only where no ACR/ECR path applies (e.g. GCP or no-registry cases). |
 | `network.tf` | Provider network/resources: AWS VPC, public/private subnets, IGW, NAT gateway, route tables, ALB/listeners/target groups (Compose health checks, optional `certificate_arn` HTTPS), security groups with scoped ingress/egress, Cloud Map discovery/rules, and route TODO comments. GCP project APIs, VPC/subnetwork, private-services peering when SQL exists. Azure locals/random suffix, resource group, VNet, Container Apps /23 subnet, delegated Postgres/MySQL subnets, private DNS zones/links, Container Apps environment, and ACR/identity/role when local images exist. |
 | `compute.tf` | Workload resources: AWS ECS cluster, execution role/policy, task definitions, Fargate services, stateful TODO; GCP Cloud Run v2 services/jobs, stateful TODO; Azure Container Apps, stateful TODO. Non-secret env inline (with AWS Cloud Map / Azure internal FQDN rewrites); secret keys use provider secret injection (AWS Secrets Manager/ECS, GCP Secret Manager, Azure Container Apps) or TODO comments for other targets. |
@@ -58,7 +58,7 @@ For Azure production deployment, restricted database users, remote state, and up
 
 ## `TODO(dodeploy)` and `deferred`
 
-After rendering, every generated file is scanned for lines containing `TODO(dodeploy)`. Trimmed matching lines are returned in `deferred`, followed by diagnostics that explicitly report manual requirements. If any exist:
+After rendering, every generated file is scanned for lines containing `TODO(dodeploy)`. Trimmed matching lines are returned in `deferred`, followed by diagnostics that explicitly report manual requirements. Repeated warnings and deferred items are reported once. If any exist:
 
 - `CommandResult.status` is `"deferred"` (exit `0`).
 - Human output lists deferred items and tells you to review them before `terraform apply`.
@@ -93,7 +93,7 @@ Both forms are included in `deferred` and cause `--fail-on-deferred` to exit wit
 dodeploy generate docker-compose.yaml --provider aws --budget production --no-interview --strict-production
 ```
 
-`--strict-production` includes all default deferred items, every warning diagnostic, and shared checks for image publishing, datastore initialization, secret-file delivery, stateful workloads, persistent volumes, AWS EC2 and App Runner secrets, optional AWS TLS certificates, and partial remote backends. If any remain, the command exits with status 1. Like `--fail-on-deferred`, it still writes the generated files or returns the preview so that the operator can review them. The flag checks whichever budget is selected; combine it with `--budget production` for production infrastructure.
+`--strict-production` includes all default deferred items, every warning diagnostic, and shared checks for image publishing, datastore initialization, secret-file delivery, stateful workloads, persistent volumes, AWS EC2 and App Runner secrets, optional AWS TLS certificates, and partial remote backends. If any remain, the command exits with status 1. Like `--fail-on-deferred`, it still writes the generated files or returns the preview so that the operator can review them. The flag checks whichever budget is selected; combine it with `--budget production` for production infrastructure. A provider-specific requirement replaces the corresponding generic shared check. GCP file secrets that are mounted do not produce a translation warning; relocated mounts and unresolved connections still report their own requirements.
 
 The generator cannot observe manual actions performed later. After reviewing the requirements, complete them during deployment and use the normal generation command for subsequent regeneration.
 
@@ -105,11 +105,11 @@ Managed datastores provide their own persistent storage for standard data volume
 
 ## Safety defaults in output
 
-- AWS RDS `publicly_accessible = false` with backup retention/final snapshot (production adds Multi-AZ/deletion protection); SQL/cache/DocumentDB subnet groups use private subnets; ElastiCache uses TLS, at-rest encryption, and AUTH token; S3 buckets have all four public-access blocks set true. ALB/task security-group egress is scoped to the VPC plus TCP 443; ALB health checks follow Compose HTTP healthchecks.
+- AWS RDS and DocumentDB use encrypted storage and final snapshots; RDS has `publicly_accessible = false` with backup retention (production adds Multi-AZ/deletion protection); SQL/cache/DocumentDB subnet groups use private subnets; ElastiCache uses TLS, at-rest encryption, and AUTH token; S3 buckets have all four public-access blocks set true. ALB/task security-group egress is scoped to the VPC plus TCP 443; ALB health checks follow Compose HTTP healthchecks.
 - GCP Cloud SQL disables public IPv4, uses a private network/peering, and enables backups; production adds regional HA, TLS, redundant Cloud Run instances and deletion protection; GCS buckets use uniform bucket-level access; Cloud Run non-web services use internal-only ingress; web services expose only the first public TCP port.
 - Azure blob containers are `private`; Redis `non_ssl_port_enabled = false` and TLS 1.2; Container Apps expose public ingress only for public TCP ports (internal ingress otherwise), enforce TLS (`allow_insecure_connections = false`), translate health probes, and VNet-integrate the environment; Flexible Server uses delegated subnet/private DNS with public access disabled; local images use ACR + AcrPull identity.
 - Public ingress is explicit (Compose public port mapping, interview `public-ports`, spec `ports[].public`), and AWS ALB/EC2 security groups open intended public ports to `0.0.0.0/0`. AWS ALB uses HTTP on Compose host ports unless `certificate_arn` is set (then HTTPS 443 + HTTP 80 redirect); Azure Container Apps terminate TLS on 443. Application auth/WAF is not generated — add it before exposing PII. With multiple public routes and `certificate_arn`, HTTPS listeners remain on each unique Compose host port (no host routing). Review protocol/TLS/certificates before applying.
-- No cloud credentials are configured. `Budget::production` emits partial remote backend blocks (`backend "s3" {}` / `backend "gcs" {}` / `backend "azurerm" {}`) requiring `-backend-config` at init; non-production leaves state local. Terraform state and credentials remain the user's responsibility.
+- No cloud credentials are configured. `Budget::production` emits partial S3, Cloud Storage, or Azure backend blocks requiring `-backend-config` at init; non-production leaves state local. Terraform state and credentials remain the user's responsibility.
 
 ## Validation in CI
 

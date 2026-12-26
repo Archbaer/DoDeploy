@@ -267,6 +267,7 @@ fn generate_project_inner(
     let recommendations = providers::recommendations(provider, &ir);
     let mut rendered = providers::render(provider, &ir);
     diagnostics.extend(rendered.diagnostics);
+    crate::deferred::deduplicate_diagnostics(&mut diagnostics);
 
     if diagnostics
         .iter()

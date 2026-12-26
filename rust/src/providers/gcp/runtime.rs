@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::Budget;
+use crate::providers::connections as common;
 use crate::topology::{ParsedUrl, parse_url, parse_urls, secret_file_base};
 
 pub(super) fn production(ir: &ProjectIR) -> bool {
@@ -128,56 +129,7 @@ fn expression(value: impl Into<String>) -> Template {
     t
 }
 
-fn url_spans(value: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let mut offset = 0;
-    while let Some(index) = value[offset..].find("://") {
-        let marker = offset + index;
-        let bytes = value.as_bytes();
-        let mut start = marker;
-        while start > 0
-            && (bytes[start - 1].is_ascii_alphanumeric()
-                || matches!(bytes[start - 1], b'+' | b'-' | b'.'))
-        {
-            start -= 1;
-        }
-        if start == marker {
-            offset = marker + 3;
-            continue;
-        }
-        let tail = &value[marker + 3..];
-        let mut bracket = false;
-        let mut authority = true;
-        let end = tail
-            .char_indices()
-            .find_map(|(i, ch)| {
-                if authority && i == 0 && ch == '[' {
-                    bracket = true;
-                    return None;
-                }
-                if ch == ']' && bracket {
-                    bracket = false;
-                    return None;
-                }
-                if ch.is_whitespace()
-                    || matches!(
-                        ch,
-                        '"' | '\'' | '`' | '<' | '>' | ')' | ']' | '}' | ',' | ';' | '|'
-                    )
-                {
-                    return Some(marker + 3 + i);
-                }
-                if authority && matches!(ch, '/' | '?' | '#') {
-                    authority = false;
-                }
-                None
-            })
-            .unwrap_or(value.len());
-        spans.push((start, end));
-        offset = end;
-    }
-    spans
-}
+use crate::topology::url_spans;
 
 fn registry(image: &str) -> Option<&str> {
     image
@@ -266,12 +218,12 @@ impl Family {
 }
 
 fn scheme_family(scheme: &str) -> Option<Family> {
-    match scheme.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" => Some(Family::Postgres),
-        "mysql" | "mariadb" | "maria" => Some(Family::Mysql),
-        "redis" | "rediss" => Some(Family::Redis),
-        "mongo" | "mongodb" | "mongodb+srv" => Some(Family::Mongo),
-        _ => None,
+    match common::scheme_engine(scheme)? {
+        DatastoreEngine::Postgres => Some(Family::Postgres),
+        DatastoreEngine::Mysql => Some(Family::Mysql),
+        DatastoreEngine::Redis => Some(Family::Redis),
+        DatastoreEngine::Mongodb => Some(Family::Mongo),
+        DatastoreEngine::Other => None,
     }
 }
 
@@ -307,31 +259,17 @@ fn connection_family(key: &str) -> Option<Family> {
 
 fn host_prefix(key: &str) -> Option<String> {
     let upper = key.to_ascii_uppercase();
-    if upper == "PGHOST" || upper == "PGHOSTADDR" {
+    if upper == "PGHOSTADDR" {
         return Some("PG".to_string());
     }
-    for suffix in ["_HOST", "_HOSTNAME", "_HOSTADDR"] {
-        if upper.ends_with(suffix) {
-            return Some(key[..key.len() - suffix.len()].to_string());
-        }
+    if upper.ends_with("_HOSTADDR") {
+        return Some(key[..key.len() - "_HOSTADDR".len()].to_string());
     }
-    if upper == "HOST" || upper == "HOSTNAME" {
-        return Some(String::new());
-    }
-    None
+    common::host_prefix(key).map(str::to_string)
 }
 
 fn port_prefix(key: &str) -> Option<String> {
-    let upper = key.to_ascii_uppercase();
-    if upper == "PGPORT" {
-        return Some("PG".to_string());
-    }
-    if upper == "PORT" {
-        return Some(String::new());
-    }
-    upper
-        .ends_with("_PORT")
-        .then(|| key[..key.len() - 5].to_string())
+    common::port_prefix(key).map(str::to_string)
 }
 
 fn paired_host<'a>(unit: &'a ComputeUnit, prefix: &str) -> Option<(&'a String, &'a String)> {
@@ -506,13 +444,7 @@ impl<'a> Plan<'a> {
     }
 
     fn allocate_var(&mut self, base: String) -> String {
-        let mut candidate = base.clone();
-        let mut n = 2;
-        while !self.used_vars.insert(candidate.clone()) {
-            candidate = format!("{base}_{n}");
-            n += 1;
-        }
-        candidate
+        common::allocate_variable(&base, &mut self.used_vars)
     }
 
     fn validate_names(&mut self) {
@@ -768,12 +700,7 @@ impl<'a> Plan<'a> {
                 return Ok(d);
             }
         }
-        let dependencies: Vec<&Datastore> = self
-            .ir
-            .datastores
-            .iter()
-            .filter(|d| unit.depends_on.contains(&d.name) && family.matches(d))
-            .collect();
+        let dependencies = common::dependent_datastores(self.ir, unit, |d| family.matches(d));
         match dependencies.as_slice() {
             [d] if supported(d) => Ok(*d),
             [_] => Err("the selected datastore is not supported on GCP".to_string()),
@@ -799,11 +726,8 @@ impl<'a> Plan<'a> {
                     "the connection value does not identify a single managed datastore".to_string(),
                 );
             }
-            let url = urls[0].clone();
-            let spans = url_spans(value);
-            if spans.len() != 1 || spans[0] != (0, value.len()) {
-                return Err("the connection value contains additional content".to_string());
-            }
+            let url = common::single_url(value)
+                .ok_or_else(|| "the connection value contains additional content".to_string())?;
             let family = scheme_family(url.scheme).ok_or_else(|| {
                 "the connection value is not a supported database URL".to_string()
             })?;
@@ -1149,6 +1073,10 @@ fn valid_file_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+pub(super) fn mounts_file_secret(unit: &ComputeUnit, path: &str) -> bool {
+    rendered(unit) && valid_file_path(path.trim())
+}
+
 impl<'a> Plan<'a> {
     fn secret_content(
         &mut self,
@@ -1484,7 +1412,8 @@ impl<'a> Plan<'a> {
 
         for key in keys {
             let value = unit.env.get(&key).map(String::as_str);
-            if let Some(base) = value.and_then(|v| secret_file_base(&key, v)) {
+            if common::is_file_secret(unit, &key) {
+                let base = common::effective_secret_name(unit, &key);
                 let path = value.unwrap().trim();
                 let content = self.secret_content(unit, base, None, Some(path));
                 if valid_file_path(path) {

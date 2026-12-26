@@ -259,11 +259,25 @@ services:
       const { dir, out } = workspace();
       const spec = join(dir, "spec.json");
       writeFileSync(spec, JSON.stringify(awsEc2IR));
+      const rejected = generate({ spec }, "aws", out);
+      expect(rejected.status).toBe(1);
+      expect(
+        rejected.payload.diagnostics.some((item) =>
+          item.message.includes("production EC2 deployment cannot expose public ports directly"),
+        ),
+      ).toBe(true);
+      expect(existsSync(join(out, "ec2.tf"))).toBe(false);
+
+      const privateEc2 = structuredClone(awsEc2IR);
+      for (const unit of privateEc2.compute) {
+        for (const port of unit.ports) port.public = false;
+      }
+      writeFileSync(spec, JSON.stringify(privateEc2));
       success(generate({ spec }, "aws", out));
       expect(existsSync(join(out, "ec2.tf"))).toBe(true);
       writeFileSync(join(out, "custom.tf"), "# operator-owned configuration\n");
 
-      const next = structuredClone(awsEc2IR);
+      const next = structuredClone(privateEc2);
       for (const unit of next.compute) unit.target = "fargate";
       writeFileSync(spec, JSON.stringify(next));
       success(generate({ spec }, "aws", out));

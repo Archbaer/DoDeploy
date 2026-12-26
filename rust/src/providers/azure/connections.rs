@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::connections as common;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConnectionKind {
@@ -33,11 +34,11 @@ pub(super) fn connection_kind(key: &str) -> Option<ConnectionKind> {
 }
 
 fn scheme_kind(scheme: &str) -> Option<&'static [DatastoreEngine]> {
-    match scheme.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" => Some(&[DatastoreEngine::Postgres]),
-        "mysql" | "mariadb" | "maria" => Some(&[DatastoreEngine::Mysql]),
-        "redis" | "rediss" => Some(&[DatastoreEngine::Redis]),
-        _ => None,
+    match common::scheme_engine(scheme)? {
+        DatastoreEngine::Postgres => Some(&[DatastoreEngine::Postgres]),
+        DatastoreEngine::Mysql => Some(&[DatastoreEngine::Mysql]),
+        DatastoreEngine::Redis => Some(&[DatastoreEngine::Redis]),
+        DatastoreEngine::Mongodb | DatastoreEngine::Other => None,
     }
 }
 
@@ -78,22 +79,16 @@ fn unique_target<'a>(
     candidates: Vec<&'a Datastore>,
     kind: ConnectionKind,
 ) -> Result<ResolvedConnection<'a>, String> {
-    let mut distinct: Vec<&Datastore> = Vec::new();
-    for candidate in candidates {
-        if !distinct.iter().any(|d| d.name == candidate.name) {
-            distinct.push(candidate);
-        }
-    }
-    match distinct.as_slice() {
-        [datastore] => Ok(ResolvedConnection {
+    match common::unique_datastore(candidates) {
+        common::Selection::One(datastore) => Ok(ResolvedConnection {
             datastore,
             redis_index: None,
         }),
-        [] => Err(format!(
+        common::Selection::None => Err(format!(
             "no managed {} could be identified",
             kind.description()
         )),
-        _ => Err(format!(
+        common::Selection::Multiple => Err(format!(
             "multiple {} targets are possible",
             kind.description()
         )),
@@ -128,13 +123,7 @@ fn from_url<'a>(
             kind.description()
         )
     };
-    let Some((start, end)) = find_url_span(value) else {
-        return Err(invalid());
-    };
-    if start != 0 || end != value.len() {
-        return Err(invalid());
-    }
-    let parsed = crate::topology::parse_url(value).ok_or_else(invalid)?;
+    let parsed = common::single_url(value).ok_or_else(invalid)?;
     let engines = scheme_kind(parsed.scheme).ok_or_else(invalid)?;
     let datastore = from_host(ir, parsed.host, kind)?;
     if !engines.contains(&datastore.engine) {
@@ -143,19 +132,8 @@ fn from_url<'a>(
             quote(&datastore.name)
         ));
     }
-    let suffix = url_suffix(value);
-    if let Some((_, query)) = suffix.split_once('?') {
-        for pair in query.split(['&', '#']).filter(|p| !p.is_empty()) {
-            let name = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
-            if matches!(
-                name.as_str(),
-                "host" | "hostaddr" | "dbname" | "database" | "port"
-            ) {
-                return Err(
-                    "the connection URL overrides its target through query parameters".to_string(),
-                );
-            }
-        }
+    if common::overrides_connection_target(value) {
+        return Err("the connection URL overrides its target through query parameters".to_string());
     }
     let path = parsed.path.trim_start_matches('/');
     if path.contains('/') {
@@ -164,7 +142,7 @@ fn from_url<'a>(
     let mut redis_index = None;
     if !path.is_empty() {
         if kind == ConnectionKind::Redis {
-            if !path.bytes().all(|b| b.is_ascii_digit()) || path.parse::<u16>().is_err() {
+            if common::numeric_redis_index(path).is_none() {
                 return Err("the Redis URL contains an invalid database index".to_string());
             }
             redis_index = Some(path.to_string());
@@ -214,11 +192,7 @@ pub(super) fn resolve<'a>(
         return unique_target(hosts, kind);
     }
 
-    let dependencies: Vec<&Datastore> = ir
-        .datastores
-        .iter()
-        .filter(|d| kind.accepts(d.engine) && unit.depends_on.contains(&d.name))
-        .collect();
+    let dependencies = common::dependent_datastores(ir, unit, |d| kind.accepts(d.engine));
     if !dependencies.is_empty() {
         return unique_target(dependencies, kind);
     }
@@ -427,36 +401,7 @@ fn endpoint<'a>(ir: &'a ProjectIR, host: &str) -> Option<Endpoint<'a>> {
         .map(Endpoint::Service)
 }
 
-/// Return the prefix of a conventional host variable, preserving its case.
-fn host_prefix(key: &str) -> Option<&str> {
-    let upper = key.to_ascii_uppercase();
-    if upper == "HOST" || upper == "HOSTNAME" {
-        return Some("");
-    }
-    if upper == "PGHOST" {
-        return Some(&key[..2]);
-    }
-    for suffix in ["_HOSTNAME", "_HOST"] {
-        if upper.ends_with(suffix) {
-            return Some(&key[..key.len() - suffix.len()]);
-        }
-    }
-    None
-}
-
-fn port_prefix(key: &str) -> Option<&str> {
-    let upper = key.to_ascii_uppercase();
-    if upper == "PORT" {
-        return Some("");
-    }
-    if upper == "PGPORT" {
-        return Some(&key[..2]);
-    }
-    if upper.ends_with("_PORT") {
-        return Some(&key[..key.len() - 5]);
-    }
-    None
-}
+use common::{host_prefix, port_prefix};
 
 fn same_prefix(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)

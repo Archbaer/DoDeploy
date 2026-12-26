@@ -126,7 +126,7 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
         for datastore in &ir.datastores {
             if datastore.engine != DatastoreEngine::Redis {
                 notes.data.push(format!(
-                    "# TODO(dodeploy): initialize the schema and transfer required settings for datastore {} in a separate migration step before starting application services",
+                    "# TODO(dodeploy): initialize the schema and transfer required settings for datastore {}; run database migrations and restore any existing data before starting application services",
                     json_string(&datastore.name)
                 ));
             }

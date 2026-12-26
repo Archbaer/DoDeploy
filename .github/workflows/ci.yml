@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "cursor/integrate-*"]
   pull_request:
 
 permissions: read-all
