@@ -11,13 +11,13 @@ DoDeploy is a local generator and analyzer. Its security-relevant properties are
 
 ## Secret handling
 
-Compose/interview/spec secrets are represented as **key names** in `ComputeUnit.secrets` plus normal env values in the IR. The current key heuristic marks env keys containing `PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, or `CRED` (case-insensitive).
+Compose/interview/spec secrets are represented as **key names** in `ComputeUnit.secrets` plus normal env values in the IR. The key heuristic marks env keys containing `PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, or `CRED` (case-insensitive), plus Docker secret file contracts `*_FILE=/run/secrets/*`.
 
-- Renderers omit env entries whose key is in `secrets` from all generated environment blocks (Fargate task definitions, EC2 docker commands, App Runner runtime env, Cloud Run env, Container Apps env).
-- Each secret key produces a `TODO(dodeploy)` note and a render diagnostic telling the user to wire the provider secret mechanism manually. No Secrets Manager, Secret Manager, or Key Vault resource is generated yet.
-- Secret **values** are not intentionally emitted into HCL. Rust provider tests under `rust/src/providers/*/tests.rs` check sentinel secret values are absent and that service/secret names cannot break out of TODO comments (escaped with JSON/HCL quoting). Names in comments are escaped; labels are sanitized to Terraform labels.
+- Renderers omit env entries whose key is in `secrets` from all plain generated environment blocks (Fargate task definitions, EC2 docker commands, App Runner runtime env, Cloud Run env, Container Apps env).
+- AWS renders Secrets Manager secret/version resources, ECS task `secrets`, and a scoped execution-role `secretsmanager:GetSecretValue` policy; Azure renders Container Apps top-level `secret` blocks, sensitive Terraform variables, and env `secret_name` references. `*_FILE=/run/secrets/*` entries are dropped and the base env/DSN is injected (synthesized from RDS/Redis for DSNs); applications that only read files need manual mounting or entrypoint adaptation. GCP, App Runner, and EC2 still produce `TODO(dodeploy)` secret notes.
+- Secret **values** are not intentionally emitted as literals into HCL: values come from sensitive variables or computed resource attributes (e.g. Redis access key/RDS endpoint). Rust provider tests under `rust/src/providers/*/tests.rs` check sentinel secret values are absent and that service/secret names cannot break out of comments (escaped with JSON/HCL quoting). Names in comments are escaped; labels are sanitized to Terraform labels.
 - Non-secret env values are inlined into generated HCL, and preview/JSON results contain rendered files. Do not put secret values in env/specs that you share, log, or send to an LLM; use `secrets` keys and provide values outside DoDeploy.
-- Generated `variable "db_password"` is `sensitive = true` with no default. Managed databases use `var.db_password`. This variable is declared on every provider even when no DB is present; set it via `TF_VAR_db_password` or a secrets backend, never hard-code it.
+- Generated `variable "db_password"` and, when applicable, `variable "redis_password"` are `sensitive = true` with no defaults (Redis AUTH token validation enforces 16–128 allowed chars). Managed databases/Redis use those variables; set them via `TF_VAR_*` or a secrets backend, never hard-code them.
 - Terraform state will contain sensitive values (including generated passwords) after apply; secure remote state/backend and do not commit state files (DoDeploy does not create a backend).
 
 ## Generated Terraform defaults
@@ -26,14 +26,14 @@ These are starter defaults, not a guarantee of production security:
 
 | Area | Implemented default | Caveat |
 | --- | --- | --- |
-| AWS RDS/DocumentDB/ElastiCache subnet groups | Private subnets; RDS `publicly_accessible = false` | Security group rules depend on IR dependency edges; database admin password is Terraform variable; storage/backup/encryption/KMS not configured. |
+| AWS RDS/DocumentDB/ElastiCache subnet groups | Private subnets; RDS `publicly_accessible = false` with backup retention/final snapshot; ElastiCache TLS + at-rest encryption + AUTH token; production adds RDS Multi-AZ/deletion protection and Redis HA/alarms/logs/S3 backend | Security group rules derive from dependency/URL graph; custom KMS/replica/instance sizing needs review; Redis AUTH token supplied by variable. |
 | AWS S3 | Bucket + all four S3 public access blocks true | No encryption/versioning/lifecycle/bucket policy or CloudFront; bucket name is deterministic project-name derived. |
-| AWS ALB/EC2 | Public-port ingress opens intended public host ports to `0.0.0.0/0`; ALB assumes HTTP (comment in HCL) | Configure TLS/certificates/WAF; EC2 box is a public-IP `t3.small` with Docker and no HA/hardening; single point of failure. |
+| AWS ALB/EC2 | ALB target health checks follow Compose healthchecks; egress scoped to VPC + 443; HTTP unless `certificate_arn` is set (then HTTPS 443 + HTTP 80 redirect) | Configure `certificate_arn` for HTTPS and app auth/WAF; EC2 box is a public-IP `t3.small` with Docker and no HA/hardening; with multiple public routes + `certificate_arn`, HTTPS stays on each unique Compose host port because no host/path routing is generated. |
 | GCP Cloud SQL | `ipv4_enabled = false`, private network/peering | Root password variable; backups/HA/flags not configured. |
 | GCP Cloud Run / GCS | Non-web services internal-only ingress; web exposes first public TCP port; GCS uniform bucket-level access | No Cloud CDN/IAM policy/Secret Manager wiring; extra public ports warn/TODO. |
-| Azure storage/Redis | Blob containers private; Redis non-SSL port disabled | Storage account LRS only, no network restriction/encryption policy; Container Apps environment not VNet-integrated. |
-| Azure Flexible Server | SQL admin `dodeploy` + `var.db_password`, `B_Standard_B1ms` | Leading TODO + warning: firewall rules, delegated subnet/private DNS, Container Apps VNet integration must be configured manually. |
-| Stateful/volumes/registries/secrets | Not emitted; warnings + TODO | Never assume a recommendation means the resource or security control exists. |
+| Azure storage/Redis | Blob containers private; Redis non-SSL disabled, TLS 1.2, TLS DSN/access-key secret; production Standard HA; Container Apps environment VNet-integrated on a /23 subnet | Storage account LRS only, no private endpoint/encryption policy; Container Apps consumption-only custom VNet delegation caveat should be checked at apply. |
+| Azure Flexible Server | Reconciled admin login/database resource, delegated subnet, private DNS zone/link, public access disabled, `var.db_password`; production adds HA/backups/prevent-destroy | Private SKU/region availability and MySQL/Postgres role/extension setup need review; no Key Vault wiring. |
+| Stateful/volumes/GCP registries/secrets | Not emitted; warnings + TODO | Never assume a recommendation means the resource or security control exists. |
 
 No provider lock/hashes are generated; Terraform initializes against the provider constraints (`~>` minor ranges) and your registry. Review generated resource details and run `terraform plan` before applying.
 
@@ -75,8 +75,8 @@ Caveats:
 ## Invariants to preserve when changing code
 
 1. No cloud API calls, credential reads, or automatic provisioning in runtime code.
-2. Keys detected as secrets never have their values written into generated env blocks; keep TODO notes escaped and tested.
-3. `db_password` stays sensitive with no default; no credentials committed in templates or fixtures (use synthetic sentinel values).
+2. Keys detected as secrets never have their values written as plain env literals; provider secret blocks/references stay scoped, TODO notes escaped, and `_FILE` handling tested.
+3. `db_password`/`redis_password` stay sensitive with no defaults; no credentials committed in templates or fixtures (use synthetic sentinel values).
 4. Object storage/private DB defaults remain private unless the user explicitly opts into public ingress; public exposure stays visible in generated HCL.
 5. Generated HCL changes must pass strict Terraform fmt/init/validate/mock-plan verification and golden parity for both runners.
 6. Release/install changes must keep checksum verification, no `sudo`, minimal workflow permissions, and no secret leakage.
@@ -84,8 +84,8 @@ Caveats:
 
 ## Known limitations
 
-- Secret detection is heuristic key-name matching; misnamed secrets leak into HCL env, and false positives only produce unnecessary TODOs. There is no interactive secret value collection, encrypted spec format, or secret manager provisioning.
-- Generated infrastructure lacks TLS/HTTPS listeners, WAF, IAM policy hardening, backups/retention, encryption configuration, VPC flow logs, private endpoints, and Azure private networking (Flexible Server/Container Apps integration is TODO). Stateful workloads, persistent mounts, and image build/push are deferred.
+- Secret detection is heuristic key-name/`_FILE` matching; misnamed secrets leak into HCL env, and `_FILE` translation assumes the app supports the base env variable. There is no interactive secret value collection, encrypted spec format, or Key Vault/App Runner/EC2/GCP secret provisioning.
+- Generated infrastructure still lacks application auth/WAF, image build/push automation, private endpoints for Azure Redis/Storage, KMS/customer-managed keys, VPC flow logs, and full IAM hardening. AWS ALB HTTPS requires `certificate_arn`; production controls (RDS/Redis HA, backups, logs/alarms, partial remote backend) are emitted under `Budget::production`. Stateful workloads, persistent mounts, GCP secret/registry resources, and App Runner/EC2 secret wiring remain deferred.
 - MCP/NDJSON clients are trusted local callers. Paths and output directories supplied by an agent are written under the current user's permissions; validate paths before calling.
 - Terraform CI mocks providers and never touches cloud accounts; runtime security of applied infrastructure is unverified here.
 - Supply-chain scanning covers npm and Rust lockfiles; Terraform provider binaries are downloaded by Terraform and only constrained by version ranges, not vendored/locked by DoDeploy.

@@ -6,7 +6,7 @@ DoDeploy has three verification layers: Rust tests, golden output parity, and st
 
 | Layer | Command | Scope |
 | --- | --- | --- |
-| Rust tests | `cd rust && cargo test --locked` | 112 tests embedded in modules: compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor. CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked`. |
+| Rust tests | `cd rust && cargo test --locked` | 146 tests embedded in modules: compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor. CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked`. |
 | Rust coverage | `cd rust && cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only` | CI job `rust-coverage` gates total line coverage at 80%; local baseline is ~83.5%. Requires `cargo-llvm-cov` and `llvm-tools-preview`. |
 | Golden parity | `npm run test:golden` (requires release binary) | 78 cases against frozen snapshots; exact stdout, stderr, exit status, and generated files. |
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.mjs` via `vitest.terraform.config.mjs`; generates with the Rust binary; Terraform 1.9.8 and Python 3 required. |
@@ -57,7 +57,7 @@ Expected success output is `golden parity OK: 78 cases (rust)`. On mismatch it p
 
 ## Rust tests
 
-`cargo test --locked` currently lists 112 tests. They cover:
+`cargo test --locked` currently lists 146 tests. They cover:
 
 - Compose normalization fixtures and edge cases (ports, profiles/anchors, volumes, env shapes, invalid IR, healthcheck, version defaults).
 - Provider recommendations/render behavior for AWS/GCP/Azure, deferred TODO escaping, database version mapping.

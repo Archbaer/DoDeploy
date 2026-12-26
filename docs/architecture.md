@@ -42,6 +42,7 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 | Result envelope / diagnostics | `rust/src/result.rs` |
 | Compose parse / validate / normalize | `rust/src/compose/` modules |
 | ProjectIR schema and network derivation | `rust/src/ir.rs` |
+| Topology/URL/healthcheck/secret-file helpers | `rust/src/topology.rs` |
 | Recommendation rules | `recommendations()` in `rust/src/providers/{aws/*,gcp,azure}.rs` |
 | Renderers / HCL helpers | `rust/src/providers/{aws/*,gcp,azure}.rs`, `rust/src/hcl.rs` |
 | Fileset write | `rust/src/write.rs` |
@@ -54,14 +55,14 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 ## Pipeline
 
 1. **Input selection.** Compose path → parse/validate/normalize. ProjectIR spec (Rust) → read file/stdin and deserialize JSON with defaults. No Compose path in interview → construct an interview-sourced empty IR with project name (`--name`, default `app`).
-2. **Compose validation.** YAML parsed with merge-key support; top-level `services` required and non-empty; each service validates `image`/`build`, `ports` short and long forms, `environment` map/sequence, `volumes`, `depends_on` list/map keys, `healthcheck`, `command`/`entrypoint`, `profiles`, `deploy.resources.limits` CPU/memory, and basic network/volume shapes. Invalid YAML/shape returns stage `parse` errors.
+2. **Compose validation.** YAML parsed with merge-key support; top-level `services` required and non-empty; each service validates `image`/`build`, `ports` and `expose` short/long forms, `environment` and `labels` map/sequence, `volumes`, `depends_on` list/map keys, `healthcheck`, `command`/`entrypoint`, `profiles`, `deploy.resources.limits` CPU/memory, and basic network/volume shapes. Invalid YAML/shape returns stage `parse` errors.
 3. **Normalization.**
    - Services with non-empty `profiles` are ignored with a normalization warning (only default-profile services are deployed).
-   - Service images whose basename is `postgres`, `mysql`/`mariadb`, `redis`, or `mongo`/`mongodb` are treated as datastore nodes, not compute; tag becomes version.
-   - Public host port mapping makes a compute unit `web`; otherwise `worker`. Ports normalize host/container/protocol/public and warn/skip ranges or non-wildcard host IPs.
-   - Env keys matching secret heuristics (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) are tracked in `secrets`; values are retained in IR but renderers omit token-key env entries.
+   - Service images whose basename is `postgres`, `mysql`/`mariadb`, `redis`, or `mongo`/`mongodb` are treated as datastore nodes, not compute; tag becomes version. Datastore env (`POSTGRES_USER`/`POSTGRES_DB`, MySQL/Mongo equivalents) is captured in `datastoreContracts` so later renders reconcile database identity.
+   - Published and `expose` ports normalize host/container/protocol/public and warn/skip ranges or non-wildcard host IPs. A compute unit is `web` when it has any port/`expose`, an HTTP healthcheck path, `HEALTHCHECK_PATH`, or is referenced by another service's URL env; otherwise `worker`. Labels `dodeploy.role` (`web`/`worker`) and `dodeploy.ingress` (`true`/`false`) override inference.
+   - Env keys matching secret heuristics (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) or Docker secret file contracts (`*_FILE=/run/secrets/<name>`) are tracked in `secrets`; values are retained in IR but renderers omit token-key env entries.
    - Named top-level volumes referenced by services become `shared-volume` storage nodes with `sharedBy`; bind/unnamed mounts warn and are not mapped.
-   - Dependencies, datastore port map (5432/3306/6379/27017), and public ingress derive `NetworkIR` security group rules, `publicIngress`, `loadBalancer`, and `serviceDiscovery`.
+   - Dependencies, URL/DSN env references to other services/datastores, datastore port map (5432/3306/6379/27017), and public ingress derive `NetworkIR` security group rules, `publicIngress`, `loadBalancer`, and `serviceDiscovery`.
    - CPU/memory limits and healthcheck durations parse with warnings on invalid values; normalized IR is validated; project name defaults to `app`.
 4. **Interactive edits or spec.** Interview drivers edit the IR and derive the network again. Spec JSON is deserialized directly; defaults fill missing meta fields and omit network defaults if the object is absent. Specs must provide explicit targets, dependencies/security rules, and network flags they need.
 5. **Provider selection and rules.** CLI `--provider`/`--budget` override IR values (non-interactive Compose requires provider; spec uses its meta default unless overridden). Recommendations are computed from provider rule order with no cloud calls.
@@ -79,6 +80,7 @@ The cloud-neutral IR is camelCase JSON:
 - `datastores[]`: name, engine, optional version, detected.
 - `storage[]`: name, kind (`shared-volume`, `local-volume`, `static-assets`, `uploads`), source, sharedBy, optional sizeGb.
 - `network`: `vpcCidr`, `availabilityZones`, `publicIngress`, `loadBalancer`, `serviceDiscovery`, `securityGroupRules` (`from`, `to`, `port`).
+- `datastoreContracts[]` (optional): datastore `name`, optional `username` and `database` derived from Compose datastore env; reconciled with application connection URLs by provider helpers.
 
 Renderers use only parts of `network` and some sizing options default or are hard-coded. See [providers.md](providers.md) and [agent-guide.md](agent-guide.md) for exact use/defaults.
 
@@ -101,7 +103,7 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 
 ## Golden parity
 
-The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (112 tests), `cargo llvm-cov` line gate (80%), release build, golden parity, and benchmark smoke.
+The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (146 tests), `cargo llvm-cov` line gate (80%), release build, golden parity, and benchmark smoke.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 

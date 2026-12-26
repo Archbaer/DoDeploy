@@ -40,4 +40,4 @@ flowchart LR
 - Analysis and generation call no cloud APIs. `terraform init/plan/apply` are separate, user-run steps.
 - Agent surfaces: `capabilities`, `generate --spec`, `--preview`, `--protocol ndjson`, `mcp`.
 - Generated output is a starter. Review every `TODO(dodeploy)` item and Terraform plan before applying.
-- 78 golden cases (`tests/golden/cases.json`) compare Rust stdout, stderr, exit code, and files byte-for-byte against frozen snapshots; Rust has 112 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.
+- 78 golden cases (`tests/golden/cases.json`) compare Rust stdout, stderr, exit code, and files byte-for-byte against frozen snapshots; Rust has 146 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.

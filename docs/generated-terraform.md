@@ -8,11 +8,11 @@ Default output directory: `dodeploy-infra` (`-o/--out` overrides). Always emitte
 
 | File | Contents |
 | --- | --- |
-| `providers.tf` | Terraform required provider constraint and provider block: AWS `hashicorp/aws ~> 5.0`, GCP `hashicorp/google ~> 6.0`, Azure `hashicorp/azurerm ~> 4.0`. AWS/GCP pass `var.region`; Azure provider has `features {}` and resources use `var.region`. |
-| `variables.tf` | `project_name` (default `meta.name`), `region` (default `meta.region`), `vpc_cidr` (default `10.0.0.0/16`), required sensitive `db_password` with **no default**, and one required `<label>_image` variable per compute unit that has no image (build-context or unknown-image services). |
-| `network.tf` | Provider network/resources: AWS VPC, public/private subnets, IGW, NAT gateway, route tables, ALB/listeners/target groups when routable, per-resource security groups/ingress rules, Cloud Map discovery if requested, and route TODO comments. GCP project APIs, VPC/subnetwork, private-services peering when SQL exists. Azure resource group, VNet, one `/24` subnet, Container Apps environment. |
-| `compute.tf` | Workload resources: AWS ECS cluster, execution role/policy, task definitions, Fargate services, stateful TODO; GCP Cloud Run v2 services/jobs, stateful TODO; Azure Container Apps, stateful TODO. Non-secret env inline; secret keys replaced by TODO comments. |
-| `data.tf` | Datastores and object storage: AWS subnet groups, RDS/ElastiCache/DocumentDB blocks, S3 buckets/public-access blocks, volume TODOs; GCP Cloud SQL/Memorystore, GCS buckets, deferred datastore/volume TODOs; Azure Flexible Server/Redis Cache, storage account/private containers, Cosmos/volume TODOs. |
+| `providers.tf` | Terraform required provider constraints and provider block: AWS `hashicorp/aws ~> 5.0`, GCP `hashicorp/google ~> 6.0`, Azure `hashicorp/azurerm ~> 4.0` (+ `hashicorp/random ~> 3.0` when AWS/Azure naming uses `random_id`). AWS/GCP pass `var.region`; Azure has `features {}`. `Budget::production` adds partial `backend "s3" {}`/`backend "azurerm" {}`. |
+| `variables.tf` | `project_name` (default `meta.name`), `region` (default `meta.region`), `vpc_cidr` (default `10.0.0.0/16`), required sensitive `db_password` with **no default**, plus AWS/Azure `environment`, AWS `redis_password`/`certificate_arn`/`alarm_email`, per-secret sensitive variables for provider secret injection, and `<label>_image` variables only where no ACR/ECR path applies (e.g. GCP or no-registry cases). |
+| `network.tf` | Provider network/resources: AWS VPC, public/private subnets, IGW, NAT gateway, route tables, ALB/listeners/target groups (Compose health checks, optional `certificate_arn` HTTPS), security groups with scoped ingress/egress, Cloud Map discovery/rules, and route TODO comments. GCP project APIs, VPC/subnetwork, private-services peering when SQL exists. Azure locals/random suffix, resource group, VNet, Container Apps /23 subnet, delegated Postgres/MySQL subnets, private DNS zones/links, Container Apps environment, and ACR/identity/role when local images exist. |
+| `compute.tf` | Workload resources: AWS ECS cluster, execution role/policy, task definitions, Fargate services, stateful TODO; GCP Cloud Run v2 services/jobs, stateful TODO; Azure Container Apps, stateful TODO. Non-secret env inline (with AWS Cloud Map / Azure internal FQDN rewrites); secret keys use provider secret injection (AWS Secrets Manager/ECS, Azure Container Apps) or TODO comments for GCP/other targets. |
+| `data.tf` | Datastores and object storage: AWS subnet groups, Secrets Manager secrets/versions, RDS (reconciled usernames/db names, backups/lifecycle), ElastiCache replication group (TLS/AUTH), DocumentDB blocks, S3 buckets/public-access blocks, volume TODOs; GCP Cloud SQL/Memorystore, GCS buckets, deferred datastore/volume TODOs; Azure Flexible Server/MySQL + database resource, Redis Cache (TLS), storage account/private containers, Cosmos/volume TODOs. |
 | `outputs.tf` | Provider-specific endpoints/names. AWS: ALB DNS, EC2 public IP, App Runner URLs, DB/cache/DocumentDB endpoints, bucket names. GCP: Cloud Run service URLs, Cloud SQL private IP, Redis host, bucket names. Azure: Container App FQDNs, DB FQDNs, Redis hostname (no storage output). |
 
 AWS conditionally appends:
@@ -28,7 +28,9 @@ Rendered order is deterministic. HCL attribute alignment is normalized and strin
 
 ```bash
 export TF_VAR_db_password='...'                 # declared on every provider, even with no DB
-export TF_VAR_api_image='registry.example/api:tag'  # for services with no image
+export TF_VAR_redis_password='...'              # AWS ElastiCache AUTH token when Redis exists
+export TF_VAR_certificate_arn='arn:aws:acm:...' # optional; enables ALB HTTPS 443 + HTTP 80 redirect
+export TF_VAR_api_image='registry.example/api:tag'  # GCP / no-registry cases
 cd dodeploy-infra
 terraform fmt -check
 terraform init -backend=false
@@ -36,7 +38,7 @@ terraform validate
 terraform plan
 ```
 
-`db_password` has no default; set it or remove the variable if no managed database uses it. Image values for services with `buildContext` or no image are required variables and are covered by `TODO(dodeploy)` build/push notes.
+`db_password` (and `redis_password` when Redis exists) have no defaults; set them or remove unused variables. AWS/Azure local/build images use rendered ECR/ACR paths (push images manually; comments provide guidance); GCP still uses `${service}_image` variables. Production budget adds a partial remote backend — pass `-backend-config` or switch backend as appropriate.
 
 ## Write, preview, and error behavior
 
@@ -60,21 +62,21 @@ Common deferred categories:
 | --- | --- |
 | Stateful workloads | Section warning + TODO in `compute.tf`; no VM/VMSS/ASG/GCE resource. |
 | Persistent volumes | Warning + TODO in `data.tf`; no EFS/Filestore/Azure Files attachment or mount path. |
-| Secrets | Per-service warning + TODO naming the secret key; value omitted; no Secrets Manager/Secret Manager/Key Vault resource. |
-| Image build/push | `${service}_image` variable with inline `# TODO(dodeploy): build & push this image`; no registry resource. |
+| Secrets | AWS/Azure inject secrets (Secrets Manager/ECS task secrets/IAM or Container Apps `secret`/`secret_name`), including Docker `*_FILE=/run/secrets/*` translated to base env/DSN variables; GCP and App Runner/EC2 keep warning + TODO. |
+| Image build/push | AWS emits ECR repos and uses `<repository_url>:<tag>`; Azure emits ACR + user-assigned identity/AcrPull and uses `${login_server}/repo:tag`. Pushing images remains a manual step (guidance comment); GCP keeps `${service}_image` variable + TODO. |
 | Unsupported public routes | AWS Fargate UDP/ambiguous/>5-public-port routes get a warning + `# TODO(dodeploy)` in `network.tf`. GCP/Azure extra public ports or UDP get warning diagnostics and no route for those ports. |
-| Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get section warnings + TODO in `data.tf`. Azure Postgres/MySQL emits a leading TODO for firewall/VNet/private DNS wiring. |
-| Service discovery / secrets / registries | Recommendation-only in several providers; no resources emitted. |
+| Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get section warnings + TODO in `data.tf`. Azure Postgres/MySQL now emits database resources, delegated subnet/private DNS, and VNet integration; remaining wiring is deferred only where unsupported. |
+| Service discovery / secrets / registries | AWS Cloud Map FQDN rewrite + Secrets Manager + ECR and Azure Container Apps internal FQDN/secret/ACR are rendered; GCP and some target-specific paths (App Runner/EC2 secrets, GCP Artifact Registry/Secret Manager) remain deferred. |
 
-TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`).
+TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`). Secret `_FILE` translation removes the file-path env and injects the base env variable (`DATABASE_DSN`, `REDIS_DSN`, or a sensitive variable); verify the application reads the base variable when not using a file mount.
 
 ## Safety defaults in output
 
-- AWS RDS `publicly_accessible = false`; SQL/cache/DocumentDB subnet groups use private subnets; S3 buckets have all four public-access blocks set true.
+- AWS RDS `publicly_accessible = false` with backup retention/final snapshot (production adds Multi-AZ/deletion protection); SQL/cache/DocumentDB subnet groups use private subnets; ElastiCache uses TLS, at-rest encryption, and AUTH token; S3 buckets have all four public-access blocks set true. ALB/task security-group egress is scoped to the VPC plus TCP 443; ALB health checks follow Compose HTTP healthchecks.
 - GCP Cloud SQL disables public IPv4 and uses a private network/peering; GCS buckets use uniform bucket-level access; Cloud Run non-web services use internal-only ingress; web services expose only the first public TCP port.
-- Azure blob containers are `private`; Redis `non_ssl_port_enabled = false`; Container Apps ingress is only emitted for web services with a public TCP port.
-- Public ingress is explicit (Compose public port mapping, interview `public-ports`, spec `ports[].public`), but AWS ALB/EC2 security groups open those intended public ports to `0.0.0.0/0`. ALB assumes HTTP; review TLS/HTTPS, certificates, WAF, and application protocol before applying.
-- No cloud credentials or state backend are configured. Terraform state and credentials remain the user's responsibility.
+- Azure blob containers are `private`; Redis `non_ssl_port_enabled = false` and TLS 1.2; Container Apps expose public ingress only for public TCP ports (internal ingress otherwise), enforce TLS (`allow_insecure_connections = false`), translate health probes, and VNet-integrate the environment; Flexible Server uses delegated subnet/private DNS with public access disabled; local images use ACR + AcrPull identity.
+- Public ingress is explicit (Compose public port mapping, interview `public-ports`, spec `ports[].public`), and AWS ALB/EC2 security groups open intended public ports to `0.0.0.0/0`. AWS ALB uses HTTP on Compose host ports unless `certificate_arn` is set (then HTTPS 443 + HTTP 80 redirect); Azure Container Apps terminate TLS on 443. Application auth/WAF is not generated — add it before exposing PII. With multiple public routes and `certificate_arn`, HTTPS listeners remain on each unique Compose host port (no host routing). Review protocol/TLS/certificates before applying.
+- No cloud credentials are configured. `Budget::production` emits partial remote backend blocks (`backend "s3" {}` / `backend "azurerm" {}`) requiring `-backend-config` at init; non-production leaves state local. Terraform state and credentials remain the user's responsibility.
 
 ## Validation in CI
 
@@ -84,8 +86,8 @@ CI verifies generated filesets for all providers on Terraform 1.9.8: `terraform 
 
 1. Read `diagnostics` and `deferred`; search for `TODO(dodeploy)` in all files.
 2. Verify region, provider constraints, project naming, CIDR/subnets, and instance sizes.
-3. Provide `TF_VAR_db_password`, image URIs, and plan for secret injection for each TODO key.
-4. Review public ingress, TLS, IAM, backup/retention, and cost settings.
+3. Provide `TF_VAR_db_password`, `TF_VAR_redis_password` when Redis is present, registry image pushes (ECR/ACR), and any secret/DSN variables; check any remaining TODO keys.
+4. Review public ingress (set `certificate_arn` for AWS HTTPS), application auth/WAF, IAM, backups/HA, and cost settings.
 5. Run `terraform fmt`, `init`, `validate`, and `plan`; inspect the plan before any manual `apply`.
 
 Provider-specific mapping details and limitations: [providers.md](providers.md).
