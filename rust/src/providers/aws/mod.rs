@@ -25,6 +25,7 @@ mod credentials;
 mod datastores;
 mod diagnostics;
 mod ec2;
+mod ec2_secrets;
 mod fargate;
 mod outputs;
 mod render;
@@ -37,6 +38,7 @@ use credentials::*;
 use datastores::*;
 use diagnostics::*;
 use ec2::*;
+use ec2_secrets::*;
 use fargate::*;
 use outputs::*;
 use render::*;
@@ -48,7 +50,18 @@ pub fn recommendations(ir: &ProjectIR) -> Vec<Recommendation> {
 }
 
 pub fn render(ir: &ProjectIR) -> RenderResult {
-    render_impl(ir)
+    let mut result = render_impl(ir);
+    if duplicate_label_message(ir).is_none() {
+        super::limitations::annotate(ProviderId::Aws, ir, &mut result);
+    }
+    result
+}
+
+pub(crate) fn injects_runtime_secret(unit: &ComputeUnit, key: &str) -> bool {
+    matches!(
+        unit.target,
+        Some(ComputeTarget::Ec2 | ComputeTarget::Apprunner)
+    ) && injectable_runtime_secret(unit, key)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct SecretSpec {
     pub(super) unit_idx: usize,
+    pub(super) key: String,
     pub(super) env_name: String,
     pub(super) label: String,
     pub(super) var_name: Option<String>,
@@ -39,7 +40,11 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 
 "#,
     );
-    let specs = secret_specs(ir);
+    let fargate = fargate_unit_indices(ir);
+    let specs: Vec<_> = secret_specs(ir)
+        .into_iter()
+        .filter(|spec| fargate.contains(&spec.unit_idx))
+        .collect();
     if !specs.is_empty() {
         let resources = specs
             .iter()
@@ -331,14 +336,20 @@ pub(super) fn monitoring_section(ir: &ProjectIR) -> String {
     out
 }
 
-pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
-    let mut specs = Vec::new();
-    let mut used_labels: Vec<String> = Vec::new();
+/// Whether an EC2 or App Runner secret can be delivered automatically.
+pub(super) fn injectable_runtime_secret(unit: &ComputeUnit, key: &str) -> bool {
+    is_safe_secret_key(key) && is_safe_secret_key(effective_secret_name(unit, key))
+}
+
+fn secret_entries(ir: &ProjectIR, units: Vec<usize>, runtime: bool) -> Vec<SecretSpec> {
     let mut entries = Vec::new();
-    for unit_idx in fargate_unit_indices(ir) {
+    for unit_idx in units {
         let unit = &ir.compute[unit_idx];
         let mut emitted: Vec<&str> = Vec::new();
         for key in unit_secret_keys(unit) {
+            if runtime && !injectable_runtime_secret(unit, key) {
+                continue;
+            }
             let name = effective_secret_name(unit, key);
             if emitted.contains(&name) {
                 continue;
@@ -347,50 +358,66 @@ pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
             entries.push(build_secret_spec(ir, unit_idx, key));
         }
     }
+    entries
+}
 
-    // Reserve every original variable name so a disambiguated name cannot take
-    // the name of a later, distinct secret.
-    let mut reserved: Vec<String> = entries
+pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
+    let mut specs = Vec::new();
+    let mut used_labels: Vec<String> = Vec::new();
+    let mut used_vars: Vec<String> = Vec::new();
+    let mut reserved: Vec<String> = fixed_variables()
         .iter()
-        .filter_map(|spec| spec.var_name.clone())
+        .map(|name| name.to_string())
         .collect();
-    reserved.extend(fixed_variables().iter().map(|name| name.to_string()));
     for datastore in &ir.datastores {
         reserved.push(admin_password_var(ir, datastore));
     }
-    let mut used_vars: Vec<String> = Vec::new();
 
-    for mut spec in entries {
-        let base_label = spec.label.clone();
-        let mut suffix = 2;
-        while used_labels.contains(&spec.label) {
-            spec.label = format!("{base_label}_{suffix}");
-            suffix += 1;
-        }
-        used_labels.push(spec.label.clone());
+    // Allocate Fargate secrets first so adding EC2 or App Runner secrets does
+    // not rename existing Fargate resources or input variables.
+    let fargate = secret_entries(ir, fargate_unit_indices(ir), false);
+    let mut runtime_units = ec2_unit_indices(ir);
+    runtime_units.extend(apprunner_unit_indices(ir));
+    runtime_units.sort_unstable();
+    let runtime = secret_entries(ir, runtime_units, true);
 
-        if let Some(base) = spec.var_name.clone() {
-            let datastore_collision = ir
-                .datastores
-                .iter()
-                .any(|datastore| admin_password_var(ir, datastore) == base)
-                || fixed_variables().contains(&base.as_str());
-            let mut name = base.clone();
-            if used_vars.contains(&name) || datastore_collision {
-                let mut suffix = 2;
-                loop {
-                    name = format!("{base}_{suffix}");
-                    if !used_vars.contains(&name) && !reserved.contains(&name) {
-                        break;
-                    }
-                    suffix += 1;
-                }
+    for entries in [fargate, runtime] {
+        // Reserve every original variable name so a disambiguated name cannot take
+        // the name of a later, distinct secret.
+        reserved.extend(entries.iter().filter_map(|spec| spec.var_name.clone()));
+
+        for mut spec in entries {
+            let base_label = spec.label.clone();
+            let mut suffix = 2;
+            while used_labels.contains(&spec.label) {
+                spec.label = format!("{base_label}_{suffix}");
+                suffix += 1;
             }
-            used_vars.push(name.clone());
-            spec.value_expr = format!("var.{name}");
-            spec.var_name = Some(name);
+            used_labels.push(spec.label.clone());
+
+            if let Some(base) = spec.var_name.clone() {
+                let datastore_collision = ir
+                    .datastores
+                    .iter()
+                    .any(|datastore| admin_password_var(ir, datastore) == base)
+                    || fixed_variables().contains(&base.as_str());
+                let mut name = base.clone();
+                if used_vars.contains(&name) || datastore_collision {
+                    let mut suffix = 2;
+                    loop {
+                        name = format!("{base}_{suffix}");
+                        if !used_vars.contains(&name) && !reserved.contains(&name) {
+                            break;
+                        }
+                        suffix += 1;
+                    }
+                }
+                used_vars.push(name.clone());
+                spec.value_expr = format!("var.{name}");
+                spec.var_name = Some(name);
+            }
+            specs.push(spec);
         }
-        specs.push(spec);
     }
     specs
 }
@@ -407,6 +434,7 @@ fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
         };
         return SecretSpec {
             unit_idx,
+            key: key.to_string(),
             value_expr,
             env_name,
             label,
@@ -416,6 +444,7 @@ fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
     let var_name = secret_var_name(&unit.name, &env_name);
     SecretSpec {
         unit_idx,
+        key: key.to_string(),
         value_expr: format!("var.{var_name}"),
         env_name,
         label,

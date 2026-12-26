@@ -146,7 +146,7 @@ fn strict_production_passes_for_a_simple_published_service() {
     let input = temp.path().join("compose.yaml");
     fs::write(
         &input,
-        "services:\n  worker:\n    image: ghcr.io/example/worker:1.0\n",
+        "services:\n  worker:\n    image: ghcr.io/example/worker:1.0\n    labels:\n      dodeploy.execution: continuous\n",
     )
     .unwrap();
     for provider in ["aws", "azure", "gcp"] {
@@ -177,7 +177,7 @@ fn strict_production_blocks_unsupported_workloads_and_secrets() {
             "meta": {"name": "demo", "budget": "production"},
             "compute": [
                 {"name": "stateful", "source": "compose", "kind": "stateful", "image": "ghcr.io/example/state:1"},
-                {"name": "box", "source": "compose", "kind": "worker", "target": "ec2", "image": "ghcr.io/example/box:1", "env": {"API_TOKEN": "SyntheticSecret"}, "secrets": ["API_TOKEN"]}
+                {"name": "box", "source": "compose", "kind": "worker", "target": "ec2", "image": "ghcr.io/example/box:1", "env": {"API_TOKEN": "SyntheticSecret"}, "secrets": ["API_TOKEN", "INVALID SECRET"]}
             ],
             "storage": [{"name": "uploads", "kind": "shared-volume", "source": "compose", "sharedBy": ["stateful"]}]
         })
@@ -201,7 +201,13 @@ fn strict_production_blocks_unsupported_workloads_and_secrets() {
         assert!(deferred.contains("uploads"), "{provider}: {deferred}");
         assert!(!result.to_string().contains("SyntheticSecret"));
         if provider == "aws" {
-            assert!(deferred.contains("API_TOKEN"), "{deferred}");
+            let preview = result["preview"].to_string();
+            assert!(
+                preview.contains("aws_secretsmanager_secret.secret_box_api_token.arn"),
+                "{result}"
+            );
+            assert!(!deferred.contains("API_TOKEN"), "{deferred}");
+            assert!(deferred.contains("INVALID SECRET"), "{deferred}");
         }
     }
 }

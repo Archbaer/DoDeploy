@@ -316,6 +316,7 @@ mod tests {
             entrypoint: None,
             healthcheck: None,
             depends_on: Vec::new(),
+            execution: None,
         };
         ProjectIR {
             meta: Meta::new("demo", Source::Compose),

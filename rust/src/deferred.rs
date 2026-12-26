@@ -272,6 +272,9 @@ pub fn collect(
             )
         {
             for secret in &unit.secrets {
+                if crate::providers::aws::injects_runtime_secret(unit, secret) {
+                    continue;
+                }
                 let secret_name = quote(secret);
                 if !deferred
                     .iter()
@@ -294,6 +297,12 @@ pub fn collect(
                 {
                     // Cloud Run preserves the file contract. Relocated mounts and
                     // unresolved connections already produce their own requirements.
+                    continue;
+                }
+                if provider == ProviderId::Aws
+                    && crate::providers::aws::injects_runtime_secret(unit, key)
+                    && crate::providers::runtime::ec2_secret_file(unit, key).is_some()
+                {
                     continue;
                 }
                 if file_secret_reported(provider, &name, key, base, &deferred) {

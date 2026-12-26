@@ -59,8 +59,12 @@ pub(super) fn datastore_name(d: &Datastore) -> String {
     }
 }
 
+pub(super) fn is_continuous_worker(unit: &ComputeUnit) -> bool {
+    unit.kind == ComputeKind::Worker && unit.execution == Some(crate::ir::ExecutionMode::Continuous)
+}
+
 pub(super) fn is_job(unit: &ComputeUnit) -> bool {
-    matches!(unit.kind, ComputeKind::Worker | ComputeKind::Cron)
+    matches!(unit.kind, ComputeKind::Worker | ComputeKind::Cron) && !is_continuous_worker(unit)
 }
 
 pub(super) fn rendered(unit: &ComputeUnit) -> bool {
@@ -131,19 +135,7 @@ fn expression(value: impl Into<String>) -> Template {
 
 use crate::topology::url_spans;
 
-fn registry(image: &str) -> Option<&str> {
-    image
-        .split_once('/')
-        .map(|(host, _)| host)
-        .filter(|host| host.contains('.') || host.contains(':') || *host == "localhost")
-}
-
-fn local_registry(image: &str) -> bool {
-    registry(image).is_some_and(|host| {
-        let name = host.split(':').next().unwrap_or(host);
-        matches!(name, "localhost" | "127.0.0.1" | "0.0.0.0")
-    })
-}
+use crate::providers::runtime::{image_registry as registry, is_local_registry as local_registry};
 
 pub(super) fn needs_image(unit: &ComputeUnit) -> bool {
     match &unit.image {
@@ -159,21 +151,13 @@ pub(super) fn image_digest(image: &str) -> Option<&str> {
 }
 
 pub(super) fn served_port(unit: &ComputeUnit) -> u16 {
-    unit.ports
-        .iter()
-        .find(|p| p.public && p.protocol == Protocol::Tcp)
-        .or_else(|| unit.ports.iter().find(|p| p.protocol == Protocol::Tcp))
-        .map(|p| p.container)
-        .or_else(|| {
-            unit.env
-                .get("PORT")
-                .and_then(|p| p.trim().parse::<u16>().ok())
-                .filter(|p| *p > 0)
-        })
-        .unwrap_or(8080)
+    crate::providers::runtime::internal_or_public_port(unit).unwrap_or(8080)
 }
 
 fn reserved_env(unit: &ComputeUnit, key: &str) -> bool {
+    if is_continuous_worker(unit) {
+        return false;
+    }
     if is_job(unit) {
         matches!(
             key,
@@ -454,6 +438,8 @@ impl<'a> Plan<'a> {
         for unit in ir.compute.iter().filter(|u| rendered(u)) {
             let kind = if is_job(unit) {
                 "Cloud Run job"
+            } else if is_continuous_worker(unit) {
+                "Cloud Run worker pool"
             } else {
                 "Cloud Run service"
             };
@@ -1061,17 +1047,7 @@ fn has_credentials(value: &str) -> bool {
     })
 }
 
-fn valid_file_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/run/secrets/") else {
-        return false;
-    };
-    !rest.is_empty()
-        && !path.contains(':')
-        && !path.chars().any(char::is_control)
-        && rest
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-}
+use crate::providers::runtime::valid_secret_file_path as valid_file_path;
 
 pub(super) fn mounts_file_secret(unit: &ComputeUnit, path: &str) -> bool {
     rendered(unit) && valid_file_path(path.trim())
@@ -1599,15 +1575,39 @@ impl<'a> Plan<'a> {
         for unit in ir.compute.iter().filter(|u| rendered(u)) {
             let mounts = &mut self.units.get_mut(&unit.name).unwrap().mounts;
             let directories: Vec<String> = mounts.iter().map(|m| m.directory.clone()).collect();
+            let arguments: Vec<&String> = unit
+                .command
+                .iter()
+                .flatten()
+                .chain(unit.entrypoint.iter().flatten())
+                .chain(unit.healthcheck.iter().flat_map(|h| h.command.iter()))
+                .collect();
+            // Keep as many original paths as Cloud Run permits. Prefer files
+            // named directly by the application's commands.
+            let mut order: Vec<usize> = (0..mounts.len()).collect();
+            order.sort_by_key(|&i| {
+                let original = &mounts[i].original;
+                let user_file = unit.env.iter().any(|(key, value)| {
+                    secret_file_base(key, value).is_some() && value.trim() == original
+                });
+                let referenced = arguments.iter().any(|arg| arg.contains(original));
+                (!user_file, !referenced)
+            });
+            let overlaps = |a: &str, b: &str| {
+                a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+            };
+            let mut retained: Vec<usize> = Vec::new();
+            for i in order {
+                if retained
+                    .iter()
+                    .all(|&j| !overlaps(&directories[i], &directories[j]))
+                {
+                    retained.push(i);
+                }
+            }
             let mut relocated = IndexMap::new();
             for (i, mount) in mounts.iter_mut().enumerate() {
-                let conflict = directories.iter().enumerate().any(|(j, other)| {
-                    i != j
-                        && (other == &mount.directory
-                            || other.starts_with(&format!("{}/", mount.directory))
-                            || mount.directory.starts_with(&format!("{}/", other)))
-                });
-                if conflict {
+                if !retained.contains(&i) {
                     mount.directory =
                         format!("/run/dodeploy-secrets/{}", &hash(&[&mount.original])[..12]);
                     relocated.insert(mount.original.clone(), mount.path());
@@ -1887,6 +1887,7 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
         let label = tf_name(&unit.name);
         let plan = &self.units[&unit.name];
         let job = is_job(unit);
+        let worker_pool = is_continuous_worker(unit);
         let mut prefix = Vec::new();
         let image = if needs_image(unit) {
             prefix.push(format!(
@@ -1912,12 +1913,8 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
             ));
         }
         if !job
-            && (unit.ports.iter().any(|p| p.protocol == Protocol::Tcp)
-                || unit
-                    .env
-                    .get("PORT")
-                    .and_then(|p| p.trim().parse::<u16>().ok())
-                    .is_some_and(|p| p > 0))
+            && !worker_pool
+            && crate::providers::runtime::internal_or_public_port(unit).is_some()
         {
             container.push(format!(
                 "ports {{\n  container_port = {}\n}}",
@@ -1955,7 +1952,10 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
             }
         }
 
-        if !job && let Some(health) = &unit.healthcheck {
+        if !job
+            && !worker_pool
+            && let Some(health) = &unit.healthcheck
+        {
             let port = served_port(unit);
             let period = health.interval_seconds.clamp(2, 240);
             let timeout = health.timeout_seconds.clamp(1, period);
@@ -2040,6 +2040,8 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
             if production(ir) {
                 template.push("max_retries = 3".to_string());
             }
+        } else if worker_pool {
+            // Worker pools define their instance count at the resource level.
         } else if production(ir) {
             template.push(
                 "scaling {\n  min_instance_count = 2\n  max_instance_count = 10\n}".to_string(),
@@ -2052,7 +2054,13 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
             format!("name     = {}", quote(&cloud_name(unit))),
             "location = var.region".to_string(),
         ];
-        if !job {
+        if worker_pool {
+            let instances = if production(ir) { 2 } else { 1 };
+            attrs.push("launch_stage = \"BETA\"".to_string());
+            attrs.push(format!(
+                "scaling {{\n  scaling_mode          = \"MANUAL\"\n  manual_instance_count = {instances}\n}}"
+            ));
+        } else if !job {
             let ingress = if is_public(unit) {
                 "INGRESS_TRAFFIC_ALL"
             } else {
@@ -2072,7 +2080,7 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
         } else {
             attrs.push(format!("template {{\n{}\n}}", indent(&body, "  ")));
         }
-        if self.has_discovery() && !job {
+        if self.has_discovery() && !job && !worker_pool {
             attrs.push(format!(
                 "lifecycle {{\n  precondition {{\n    condition     = {} + 1 + length(data.google_project.dodeploy.number) <= 63\n    error_message = \"Cloud Run service name is too long for its deterministic DNS name; shorten the service name.\"\n  }}\n}}",
                 cloud_name(unit).len()
@@ -2093,6 +2101,8 @@ resource "google_secret_manager_secret_iam_member" "{label}" {{
         attrs.insert(0, header);
         let kind = if job {
             "google_cloud_run_v2_job"
+        } else if worker_pool {
+            "google_cloud_run_v2_worker_pool"
         } else {
             "google_cloud_run_v2_service"
         };
@@ -2243,6 +2253,23 @@ impl Plan<'_> {
     pub fn add_deployment_diagnostics(&mut self) {
         let ir = self.ir;
         for unit in ir.compute.iter().filter(|u| rendered(u)) {
+            if unit.kind == ComputeKind::Worker && unit.execution.is_none() {
+                self.defer(format!(
+                    "service {}: Cloud Run job runs a finite task and does not run continuously; for a continuous worker set Compose label dodeploy.execution=continuous or JSON execution=\"continuous\"; for a finite task set dodeploy.execution=one-shot or JSON execution=\"one-shot\" and configure how the job is started",
+                    comment(&unit.name)
+                ));
+            } else if unit.execution.is_some() && unit.kind != ComputeKind::Worker {
+                self.warn(format!(
+                    "service {}: execution setting applies only to workers and was ignored",
+                    comment(&unit.name)
+                ));
+            }
+            if is_continuous_worker(unit) && unit.healthcheck.is_some() {
+                self.defer(format!(
+                    "service {}: Cloud Run worker pools do not support the generated health check; monitor this continuous worker separately",
+                    comment(&unit.name)
+                ));
+            }
             if let Some(image) = &unit.image {
                 if needs_image(unit) {
                     self.warn(format!(

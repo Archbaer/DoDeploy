@@ -725,22 +725,11 @@ fn public_tcp_port(unit: &ComputeUnit) -> Option<&crate::ir::Port> {
 }
 
 fn ingress_target_port(unit: &ComputeUnit) -> Option<u16> {
-    public_tcp_port(unit)
-        .map(|port| port.container)
-        .or_else(|| {
-            unit.ports
-                .iter()
-                .find(|port| port.protocol == Protocol::Tcp)
-                .map(|port| port.container)
-        })
+    crate::providers::runtime::internal_or_public_port(unit)
 }
 
 fn has_registry_host(image: &str) -> bool {
-    if !image.contains('/') {
-        return false;
-    }
-    let first = image.split('/').next().unwrap_or("");
-    first == "localhost" || first.contains('.') || first.contains(':')
+    crate::providers::runtime::image_registry(image).is_some()
 }
 
 fn has_local_tag(image: &str) -> bool {
@@ -751,10 +740,18 @@ fn has_local_tag(image: &str) -> bool {
         .is_some_and(|(_, tag)| tag.eq_ignore_ascii_case("local"))
 }
 
+fn uses_local_registry(unit: &ComputeUnit) -> bool {
+    unit.image
+        .as_deref()
+        .is_some_and(crate::providers::runtime::is_local_registry)
+}
+
 fn unit_needs_registry(unit: &ComputeUnit) -> bool {
     match &unit.image {
         Some(image) => {
-            !has_registry_host(image) && (has_local_tag(image) || unit.build_context.is_some())
+            uses_local_registry(unit)
+                || (!has_registry_host(image)
+                    && (has_local_tag(image) || unit.build_context.is_some()))
         }
         None => unit.build_context.is_some(),
     }
@@ -833,10 +830,74 @@ fn legacy_acr_repository(unit: &ComputeUnit) -> String {
 
 /// Preserve existing repositories unless multiple services would share one.
 fn acr_repository(ir: &ProjectIR, unit: &ComputeUnit) -> String {
+    if !uses_local_registry(unit) {
+        return allocate_acr_repository(ir, unit);
+    }
+    // Allocate newly recognized loopback images after the repositories that
+    // existing deployments already use, so those repositories keep their names.
+    let mut used: IndexSet<String> = ir
+        .compute
+        .iter()
+        .filter(|u| {
+            u.kind != ComputeKind::Stateful && unit_needs_registry(u) && !uses_local_registry(u)
+        })
+        .map(|u| allocate_acr_repository(ir, u))
+        .collect();
+    let own = legacy_acr_repository(unit);
+    let loopbacks: Vec<&ComputeUnit> = ir
+        .compute
+        .iter()
+        .filter(|u| u.kind != ComputeKind::Stateful && uses_local_registry(u))
+        .collect();
+    let unique = |u: &ComputeUnit| {
+        let repo = legacy_acr_repository(u);
+        loopbacks
+            .iter()
+            .filter(|other| legacy_acr_repository(other) == repo)
+            .count()
+            == 1
+    };
+    // Reserve all uncontested names before generating disambiguated ones.
+    let mut reserved = used.clone();
+    for u in &loopbacks {
+        let repo = legacy_acr_repository(u);
+        if unique(u) && !used.contains(&repo) {
+            reserved.insert(repo);
+        }
+    }
+    for u in &loopbacks {
+        let repo = legacy_acr_repository(u);
+        let candidate = if unique(u) && !used.contains(&repo) {
+            repo
+        } else {
+            let base = sanitize_repo_name(&tf_name(&u.name));
+            let mut candidate = base.clone();
+            if reserved.contains(&candidate) {
+                candidate = format!("{base}-{}", short_hash(&u.name));
+            }
+            let mut suffix = 2;
+            while reserved.contains(&candidate) {
+                candidate = format!("{base}-{}-{suffix}", short_hash(&u.name));
+                suffix += 1;
+            }
+            reserved.insert(candidate.clone());
+            candidate
+        };
+        used.insert(candidate.clone());
+        if u.name == unit.name {
+            return candidate;
+        }
+    }
+    own
+}
+
+fn allocate_acr_repository(ir: &ProjectIR, unit: &ComputeUnit) -> String {
     let units: Vec<&ComputeUnit> = ir
         .compute
         .iter()
-        .filter(|u| u.kind != ComputeKind::Stateful && unit_needs_registry(u))
+        .filter(|u| {
+            u.kind != ComputeKind::Stateful && unit_needs_registry(u) && !uses_local_registry(u)
+        })
         .collect();
     let mut counts: IndexMap<String, usize> = IndexMap::new();
     for u in &units {
@@ -1626,6 +1687,14 @@ fn port_diagnostics(unit: &ComputeUnit) -> Vec<Diagnostic> {
 }
 
 pub fn render(ir: &ProjectIR) -> RenderResult {
+    let mut result = render_with_pending(ir);
+    if duplicate_label_message(ir).is_none() && cloud_collision_error(ir).is_none() {
+        super::limitations::annotate(crate::ir::ProviderId::Azure, ir, &mut result);
+    }
+    result
+}
+
+fn render_with_pending(ir: &ProjectIR) -> RenderResult {
     let mut result = render_project(ir);
     if duplicate_label_message(ir).is_some() || cloud_collision_error(ir).is_some() {
         return result;
@@ -1788,6 +1857,30 @@ fn render_project(ir: &ProjectIR) -> RenderResult {
             });
         }
         diagnostics.extend(port_diagnostics(unit));
+        diagnostics.extend(crate::providers::runtime::internal_port_diagnostic(unit));
+        if let Some(public) = public_tcp_port(unit)
+            && let Some(port) = crate::providers::runtime::declared_port(unit)
+            && port != public.container
+        {
+            diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Render,
+                format!(
+                    "service {}: PORT {port} differs from public ingress port {}; align PORT with the public container port",
+                    quote(&unit.name),
+                    public.container
+                ),
+            ));
+        }
+        if uses_local_registry(unit) && ir.meta.budget != Budget::Production {
+            diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Render,
+                format!(
+                    "service {}: local registry image is mapped to ACR repository {}; push the image to that repository before creating the Container App",
+                    quote(&unit.name),
+                    quote(&acr_repository(ir, unit))
+                ),
+            ));
+        }
     }
 
     let (network_content, network_diagnostics) = render_sections(vec![(
@@ -1892,6 +1985,7 @@ mod tests {
             entrypoint: None,
             healthcheck: None,
             depends_on: Vec::new(),
+            execution: None,
         }
     }
 
@@ -2897,22 +2991,19 @@ mod tests {
         let result = render(&project);
         assert!(result.diagnostics.iter().any(|diag| {
             diag.message
-                .contains("section \"stateful\" failed: stateful service(s) \"pg-host\"")
+                .contains("stateful service \"pg-host\": no deployment was generated")
         }));
         assert!(result.diagnostics.iter().any(|diag| {
             diag.message
-                .contains("section \"datastore-mongo\" failed: datastore \"mongo\": Cosmos DB")
+                .contains("datastore \"mongo\": MongoDB is not provisioned on Azure")
+                && diag.message.contains("Cosmos DB")
         }));
         assert!(result.diagnostics.iter().any(|diag| diag.message.contains(
             "section \"storage-shared\" failed: volume \"shared\": Azure Files attachment deferred"
         )));
-        assert!(
-            result
-                .files
-                .get("data.tf")
-                .unwrap()
-                .contains("# TODO(dodeploy): section \"datastore-mongo\" failed to render")
-        );
+        assert!(result.files.get("data.tf").unwrap().contains(
+            "# TODO(dodeploy): datastore \"mongo\": MongoDB is not provisioned on Azure"
+        ));
     }
 
     #[test]
@@ -3096,13 +3187,9 @@ mod tests {
                 .iter()
                 .any(|diag| diag.severity == DiagnosticSeverity::Error)
         );
-        assert!(
-            result
-                .files
-                .get("compute.tf")
-                .unwrap()
-                .contains("section \"stateful\" failed to render")
-        );
+        assert!(result.files.get("compute.tf").unwrap().contains(
+            "# TODO(dodeploy): stateful service \"legacy.one\": no deployment was generated"
+        ));
     }
     #[test]
     fn truncates_container_name_and_skips_udp_only_ingress() {

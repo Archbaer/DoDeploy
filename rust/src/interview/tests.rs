@@ -50,6 +50,7 @@ fn compute_unit(name: &str, kind: ComputeKind) -> ComputeUnit {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     }
 }
 
@@ -346,6 +347,7 @@ fn compose_interview_fills_gaps_and_marks_source_mixed() {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -393,6 +395,7 @@ fn compose_interview_keeps_source_compose_when_nothing_changes() {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -436,6 +439,7 @@ fn compose_interview_marks_source_mixed_when_target_changes() {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     });
     let result = run_interview(&ir, &mut driver, None, None).unwrap();
     let InterviewResult::Ok { value, .. } = result else {
@@ -478,6 +482,7 @@ fn compose_interview_drops_declined_managed_datastore() {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     });
     ir.datastores.push(crate::ir::Datastore {
         name: "db".into(),

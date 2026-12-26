@@ -584,7 +584,7 @@ pub(super) fn connection_issues(ir: &ProjectIR) -> Vec<Pending> {
                     &mut items,
                     "compute.tf",
                     format!(
-                        "service {service}: {} translated from a file secret to environment variable {}; confirm the application reads {}, or mount the original secret file",
+                        "service {service}: {} translated from a file secret to environment variable {}; confirm the application reads {}, or mount the original secret file; the AzureRM 4 provider does not support mounting individual secrets at arbitrary file paths",
                         quote(key),
                         quote(base),
                         quote(base)

@@ -57,6 +57,7 @@ fn unit(name: &str, kind: ComputeKind) -> ComputeUnit {
         entrypoint: None,
         healthcheck: None,
         depends_on: Vec::new(),
+        execution: None,
     }
 }
 
@@ -256,11 +257,11 @@ fn render_reports_duplicate_labels_and_stateful_sections() {
     assert_eq!(result.diagnostics[0].severity, DiagnosticSeverity::Warning);
     assert_eq!(
         result.diagnostics[0].message,
-        "section \"stateful\" failed: stateful service(s) \"legacy\": EC2/ASG rendering is not yet supported by this renderer"
+        "stateful service \"legacy\": no deployment was generated; deploy it on an EC2 instance with persistent EBS or EFS storage or use a managed service, configure backups, and update dependent services to use its endpoint"
     );
     assert!(
         result.files["compute.tf"]
-            .contains("# TODO(dodeploy): section \"stateful\" failed to render")
+            .contains("# TODO(dodeploy): stateful service \"legacy\": no deployment was generated")
     );
 }
 
@@ -396,9 +397,9 @@ fn ec2_secret_todo_escapes_keys_without_line_break_injection() {
     ];
     let result = render(&project("sec", vec![boxed]));
     let ec2 = &result.files["ec2.tf"];
-    assert!(ec2.contains(
-        "# TODO(dodeploy): \"box\" secret \"API_TOKEN\": value intentionally omitted; provision it on the host and pass it with -e API_TOKEN (no value) or docker --env-file"
-    ));
+    assert!(ec2.contains("aws_secretsmanager_secret.secret_box_api_token.arn"));
+    assert!(ec2.contains("-e 'API_TOKEN'"));
+    assert!(!ec2.contains("secret \"API_TOKEN\": value intentionally omitted"));
     assert!(ec2.contains("secret \"BAD\\nrm -rf / #\":"));
     assert!(ec2.contains("-e \"BAD\\nrm -rf / #\""));
     assert!(ec2.contains("secret \"EVIL$${var.x}%%{y}\\\"q\":"));
@@ -1028,7 +1029,10 @@ fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
     runner.secrets = vec!["DATABASE_DSN_FILE".to_string()];
     let result = render(&project("minishop", vec![runner]));
     let app = &result.files["apprunner.tf"];
-    assert!(app.contains("secret \"DATABASE_DSN_FILE\""));
+    assert!(
+        app.contains("\"DATABASE_DSN\" = aws_secretsmanager_secret.secret_web_database_dsn.arn")
+    );
+    assert!(result.files["compute.tf"].contains("file secret \"DATABASE_DSN_FILE\""));
     assert!(!app.contains("/run/secrets/"));
     assert!(
         result
@@ -1046,14 +1050,10 @@ fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
     boxed.secrets = vec!["DATABASE_DSN_FILE".to_string()];
     let result = render(&project("minishop", vec![boxed]));
     let ec2 = &result.files["ec2.tf"];
-    assert!(ec2.contains("secret \"DATABASE_DSN_FILE\""));
-    assert!(!ec2.contains("/run/secrets/"));
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("EC2"))
-    );
+    assert!(ec2.contains("-e 'DATABASE_DSN_FILE=/run/secrets/database_dsn'"));
+    assert!(ec2.contains(":/run/secrets/database_dsn:ro'"));
+    assert!(ec2.contains("aws_secretsmanager_secret.secret_box_database_dsn.arn"));
+    assert!(ec2.contains("aws_iam_role_policy.ec2_secrets"));
 }
 
 #[test]

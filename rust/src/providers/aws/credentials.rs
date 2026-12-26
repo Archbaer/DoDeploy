@@ -73,13 +73,18 @@ pub(super) fn uses_application_credentials(ir: &ProjectIR, datastore: &Datastore
     ) {
         return false;
     }
-    fargate_unit_indices(ir).into_iter().any(|index| {
+    let fargate = fargate_unit_indices(ir);
+    let mut units = fargate.clone();
+    units.extend(ec2_unit_indices(ir));
+    units.extend(apprunner_unit_indices(ir));
+    units.into_iter().any(|index| {
         let unit = &ir.compute[index];
         unit_secret_keys(unit).into_iter().any(|key| {
-            matches!(
-                resolve_connection(ir, unit, key),
-                Some(Ok(resolved)) if resolved.datastore.name == datastore.name
-            )
+            (fargate.contains(&index) || injectable_runtime_secret(unit, key))
+                && matches!(
+                    resolve_connection(ir, unit, key),
+                    Some(Ok(resolved)) if resolved.datastore.name == datastore.name
+                )
         })
     })
 }

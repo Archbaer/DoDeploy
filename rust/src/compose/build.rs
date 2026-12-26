@@ -273,6 +273,7 @@ pub(super) fn build_ir(
                 retries: healthcheck.retries as u32,
             }),
             depends_on: unit.depends_on,
+            execution: unit.execution,
         })
         .collect();
     let mut datastore_contracts = Vec::new();

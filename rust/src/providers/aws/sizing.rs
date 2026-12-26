@@ -444,13 +444,8 @@ pub(super) fn needs_ecr(unit: &crate::ir::ComputeUnit) -> bool {
     let Some(image) = &unit.image else {
         return true;
     };
-    let registry = image
-        .split_once('/')
-        .map(|(host, _)| host)
-        .filter(|host| host.contains('.') || host.contains(':') || *host == "localhost");
-    if let Some(registry) = registry {
-        let host = registry.split(':').next().unwrap_or(registry);
-        return matches!(host, "localhost" | "127.0.0.1");
+    if crate::providers::runtime::image_registry(image).is_some() {
+        return crate::providers::runtime::is_local_registry(image);
     }
     let local_tag = image
         .split('@')

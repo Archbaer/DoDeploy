@@ -348,6 +348,7 @@ fn collect_greenfield(
             entrypoint: None,
             healthcheck: None,
             depends_on: Vec::new(),
+            execution: None,
         });
     }
 
@@ -695,6 +696,7 @@ pub fn run_interview(
                 entrypoint: None,
                 healthcheck: None,
                 depends_on: Vec::new(),
+                execution: None,
             });
             changed = true;
         }
@@ -747,7 +749,7 @@ pub fn run_interview(
 
     if meta.provider == ProviderId::Gcp && !greenfield {
         for unit in &compute {
-            if unit.kind == ComputeKind::Worker {
+            if unit.kind == ComputeKind::Worker && unit.execution.is_none() {
                 diagnostics.push(warning(format!(
                     "worker \"{}\" maps to a Cloud Run job; this is finite job execution, not a continuously running Compose worker",
                     unit.name

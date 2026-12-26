@@ -68,15 +68,15 @@ Common deferred categories:
 
 | Category | Example behavior |
 | --- | --- |
-| Stateful workloads | Section warning + TODO in `compute.tf`; no VM/VMSS/ASG/GCE resource. |
+| Stateful workloads | Warning + TODO in `compute.tf` with persistent deployment instructions; no VM/VMSS/ASG/GCE resource. Brokers and search engines rendered as ordinary containers also produce a TODO. |
 | Persistent volumes | Warning + TODO in `data.tf`; no EFS/Filestore/Azure Files attachment or mount path. |
-| Secrets | AWS/Azure inject secrets (Secrets Manager/ECS task secrets/IAM or Container Apps `secret`/`secret_name`), including Docker `*_FILE=/run/secrets/*` translated to base env/DSN variables; GCP mounts file secrets or injects Secret Manager values; App Runner/EC2 keep warning + TODO. |
+| Secrets | AWS/Azure inject secrets (Secrets Manager/ECS task secrets/IAM or Container Apps `secret`/`secret_name`), including Docker `*_FILE=/run/secrets/*` translated to base env/DSN variables; GCP mounts file secrets or injects Secret Manager values; App Runner injects Secrets Manager references; EC2 retrieves secrets at startup and mounts file secrets at their original paths. |
 | Image build/push | AWS emits ECR repos and uses `<repository_url>:<tag>`; Azure emits ACR + user-assigned identity/AcrPull and uses `${login_server}/repo:tag`. Pushing images remains a manual step (guidance comment); GCP emits Artifact Registry and a `${service}_image` variable + TODO. |
 | Unsupported public routes | AWS Fargate UDP/ambiguous/>5-public-port routes get a warning + `# TODO(dodeploy)` in `network.tf`. GCP/Azure extra public ports or UDP get warning diagnostics and no route for those ports. |
-| Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get section warnings + TODO in `data.tf`. Azure Postgres/MySQL now emits database resources, delegated subnet/private DNS, and VNet integration; remaining wiring is deferred only where unsupported. |
-| Service discovery / secrets / registries | AWS Cloud Map FQDN rewrite + Secrets Manager + ECR and Azure Container Apps internal FQDN/secret/ACR are rendered; GCP rewrites service addresses and creates Secret Manager and Artifact Registry resources; some target-specific paths (App Runner/EC2 secrets) remain deferred. |
+| Datastores | GCP MongoDB, Azure Cosmos/MongoDB, unsupported managed engines get external setup instructions + TODO in `data.tf`. Azure Postgres/MySQL now emits database resources, delegated subnet/private DNS, and VNet integration; remaining wiring is deferred only where unsupported. |
+| Service discovery / secrets / registries | AWS Cloud Map FQDN rewrite + Secrets Manager + ECR and Azure Container Apps internal FQDN/secret/ACR are rendered; GCP rewrites service addresses and creates Secret Manager and Artifact Registry resources; some target-specific connections remain deferred. |
 
-TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`). On GCP, valid secret files are mounted. On AWS and Azure, secret `_FILE` translation removes the file-path env and injects the base env variable (`DATABASE_DSN`, `REDIS_DSN`, or a sensitive variable); verify the application reads the base variable when not using a file mount.
+TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`). On GCP, valid secret files are mounted. On AWS EC2, valid secret files are mounted at their original paths. On AWS Fargate, App Runner, and Azure, secret `_FILE` translation removes the file-path env and injects the base env variable (`DATABASE_DSN`, `REDIS_DSN`, or a sensitive variable); verify the application reads the base variable when not using a file mount.
 
 ### Reporting manual requirements from providers
 

@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct RawCompute {
     pub(super) name: String,
     pub(super) kind: ComputeKind,
+    pub(super) execution: Option<crate::ir::ExecutionMode>,
     pub(super) image: Option<String>,
     pub(super) build_context: Option<String>,
     pub(super) ports: Vec<RawPort>,
@@ -208,11 +209,52 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
                 .get("HEALTHCHECK_PATH")
                 .is_some_and(|value| value.trim().starts_with('/'))
             || inbound.contains(&service_name);
-        let kind = explicit_kind(&labels, &mut diagnostics).unwrap_or(if inferred_web {
+        let mut kind = explicit_kind(&labels, &mut diagnostics).unwrap_or(if inferred_web {
             ComputeKind::Web
         } else {
             ComputeKind::Worker
         });
+        let mut execution = None;
+        if let Some(value) = labels.get("dodeploy.execution") {
+            let parsed = match value.trim().to_ascii_lowercase().as_str() {
+                "continuous" => Some(crate::ir::ExecutionMode::Continuous),
+                "one-shot" => Some(crate::ir::ExecutionMode::OneShot),
+                "" => None,
+                _ => {
+                    diagnostics.push(Diagnostic::warning(
+                        DiagnosticStage::Normalize,
+                        format!(
+                            "service {}: label \"dodeploy.execution\" must be \"continuous\" or \"one-shot\"; ignoring it",
+                            serde_json::to_string(&service_name).unwrap_or_default()
+                        ),
+                    ));
+                    None
+                }
+            };
+            if parsed.is_some() {
+                let explicit_role = labels
+                    .get("dodeploy.role")
+                    .is_some_and(|role| role.trim().eq_ignore_ascii_case("web"));
+                let explicit_ingress = labels
+                    .get("dodeploy.ingress")
+                    .is_some_and(|ingress| ingress.trim().eq_ignore_ascii_case("true"))
+                    && !labels
+                        .get("dodeploy.role")
+                        .is_some_and(|role| role.trim().eq_ignore_ascii_case("worker"));
+                if explicit_role || explicit_ingress {
+                    diagnostics.push(Diagnostic::warning(
+                        DiagnosticStage::Normalize,
+                        format!(
+                            "service {}: label \"dodeploy.execution\" applies only to workers; ignoring it for this web service",
+                            serde_json::to_string(&service_name).unwrap_or_default()
+                        ),
+                    ));
+                } else {
+                    kind = ComputeKind::Worker;
+                    execution = parsed;
+                }
+            }
+        }
         let mut depends_on = service.depends_on;
         for reference in crate::topology::service_refs(&env, &compute_names) {
             if reference.service != service_name && !depends_on.contains(&reference.service) {
@@ -234,6 +276,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             entrypoint,
             healthcheck,
             depends_on,
+            execution,
         });
 
         for volume in &service.volumes {

@@ -14,11 +14,28 @@ When any service needs a published image, DoDeploy creates an Artifact Registry 
 4. Set each `TF_VAR_<service>_image` to the pushed image, preferably by digest.
 5. Run `terraform plan`, review it, and apply the complete configuration.
 
+## Background workers
+
+By default, GCP workers and cron services are finite Cloud Run jobs. Generation reports a deferred item for each worker that does not specify its execution mode. To run a worker continuously, add a Compose label:
+
+```yaml
+services:
+  worker:
+    image: ghcr.io/example/worker:1
+    labels:
+      dodeploy.role: worker
+      dodeploy.execution: continuous
+```
+
+In a JSON specification, set `"execution": "continuous"` on the worker. DoDeploy then creates a `google_cloud_run_v2_worker_pool`, which does not require the container to listen for HTTP requests. It runs one instance, or two with the production budget. Worker pools are a preview Cloud Run feature and require Google provider 6.37.0 or later within version 6. Worker pool health checks must be monitored separately.
+
+For a finite task, set the label to `dodeploy.execution: one-shot` or the JSON field to `"execution": "one-shot"`, and configure how the job starts. Existing workers remain Cloud Run jobs unless you opt in. Switching an existing worker to continuous execution creates a worker pool and removes the previous job; review the Terraform plan before applying.
+
 ## Secrets and identity
 
 Each Cloud Run service and job has its own service account. Secrets are stored in Secret Manager, and each service account can read only the secrets assigned to its service. Supply application secrets through the sensitive variables listed in `variables.tf`; DoDeploy does not copy secret values from the input into generated Terraform.
 
-`*_FILE` variables pointing to `/run/secrets/` retain their names, and the secrets are mounted as files. Cloud Run mounts only one secret per directory. When several secrets share or nest directories, each is mounted under `/run/dodeploy-secrets/<hash>/`, and the corresponding `*_FILE` variable is updated. A deferred item asks you to confirm that the application reads the updated path. If a secret path is invalid, the secret is injected under the base environment variable name and a deferred item is emitted.
+`*_FILE` variables pointing to `/run/secrets/` retain their names, and the secrets are mounted as files. Cloud Run mounts only one secret per directory. When several secrets share or nest directories, DoDeploy keeps as many original paths as possible, preferring files named in the command, entrypoint, or health check. Remaining conflicting secrets are mounted under `/run/dodeploy-secrets/<hash>/`, and the corresponding `*_FILE` variables are updated. A deferred item asks you to confirm that the application reads the updated path. If a secret path is invalid, the secret is injected under the base environment variable name and a deferred item is emitted.
 
 ## Databases and service discovery
 
@@ -26,7 +43,7 @@ Database URLs are resolved from the host in the original URL. When no URL is ava
 
 DoDeploy creates the databases and application users named by the datastore configuration or connection URLs. Invalid or reserved Cloud SQL names fail generation. In production, application users other than `postgres` or `root` have separate password variables. Cloud SQL gives newly created built-in users broad privileges by default; reduce those privileges in the database after creation if the application needs restricted access. Run schema initialization and application migrations before sending traffic to the service.
 
-`*_HOST`, `*_HOSTNAME`, and corresponding `*_PORT` variables are rewritten to managed database endpoints or Cloud Run services. Service URLs become HTTPS URLs, and WebSocket URLs become secure WebSocket URLs. Other protocols and mismatched ports produce deferred items. Cloud Run sets `PORT` automatically, so DoDeploy omits that environment variable and configures the container port instead.
+`*_HOST`, `*_HOSTNAME`, and corresponding `*_PORT` variables are rewritten to managed database endpoints or Cloud Run services. Service URLs become HTTPS URLs, and WebSocket URLs become secure WebSocket URLs. Other protocols and mismatched ports produce deferred items. Cloud Run sets `PORT` automatically, so DoDeploy omits that environment variable and configures the container port instead. Services without a public TCP port use a valid `PORT` value for internal ingress; public TCP ports retain precedence.
 
 Service addresses use Cloud Run's deterministic URLs, `https://<service>-<project-number>.<region>.run.app`, which avoids Terraform cycles between services that call each other. Internal calls use a private Cloud DNS zone for `run.app`, and callers receive `roles/run.invoker` on the internal services they reference or depend on. Calling applications must send a Google-signed identity token. The caller can obtain one from the metadata server:
 
@@ -51,6 +68,8 @@ All budgets enable daily Cloud SQL backups with point-in-time recovery for Postg
 | Terraform state | Local by default | Cloud Storage backend |
 
 Production Redis clients must trust the Memorystore CA certificate mounted for each consumer. The generated `REDIS_<name>_CA_CERT_FILE` variable contains its path. PostgreSQL connections generated for production use `sslmode=require`; MySQL clients must also enable TLS because the server requires encrypted connections.
+
+DoDeploy does not provision MongoDB on GCP. See [External databases, brokers, and persistent workloads](providers.md#external-databases-brokers-and-persistent-workloads) for connecting to an external MongoDB database.
 
 ## Remote state
 

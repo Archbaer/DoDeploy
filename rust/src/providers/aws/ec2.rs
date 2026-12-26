@@ -46,6 +46,7 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let secrets = ec2_secrets(ir);
     let mut published_host_ports: Vec<u16> = Vec::new();
     let runs = units
         .iter()
@@ -77,10 +78,12 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                     translate_env(ir, unit, key, value).shell(key)
                 ));
             }
+            let (env_parts, launch) = wrap_run(ir, unit_idx, &secrets, env_parts);
             let env = env_parts.join(" ");
             let secret_todo = unit
                 .secrets
                 .iter()
+                .filter(|key| !injectable_runtime_secret(unit, key))
                 .map(|key| {
                     format!(
                         "# TODO(dodeploy): {} secret {}: value intentionally omitted; provision it on the host and pass it with -e {} (no value) or docker --env-file",
@@ -131,6 +134,7 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 line.push_str(&secret_todo);
                 line.push('\n');
             }
+            let command_start = line.len();
             line.push_str("docker run -d --restart unless-stopped --name ");
             line.push_str(&name);
             line.push_str(&entrypoint);
@@ -145,6 +149,10 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
             if !args.is_empty() {
                 line.push(' ');
                 line.push_str(&args);
+            }
+            if let Some(launch) = launch {
+                let command = line.split_off(command_start);
+                line.push_str(&launch.finish(&command));
             }
             line
         })
@@ -244,7 +252,25 @@ resource "aws_iam_instance_profile" "ec2_ecr" {{
         }
     }
 
+    out.push_str(&iam_section(
+        ir,
+        &secrets,
+        !registries.repositories.is_empty(),
+    ));
+    if !secrets.is_empty() {
+        login.push_str(FETCH_SCRIPT);
+    }
+
     let mut dependencies: Vec<String> = Vec::new();
+    if !secrets.is_empty() {
+        dependencies.push("aws_iam_role_policy.ec2_secrets".to_string());
+        for spec in &secrets {
+            unique_push(
+                &mut dependencies,
+                &format!("aws_secretsmanager_secret_version.{}", spec.label),
+            );
+        }
+    }
     if !registries.repositories.is_empty() {
         dependencies.push("aws_iam_role_policy.ec2_ecr".to_string());
     }
@@ -279,6 +305,8 @@ resource "aws_iam_instance_profile" "ec2_ecr" {{
     );
     if !registries.repositories.is_empty() {
         out.push_str("  iam_instance_profile        = aws_iam_instance_profile.ec2_ecr.name\n");
+    } else if !secrets.is_empty() {
+        out.push_str("  iam_instance_profile        = aws_iam_instance_profile.ec2_secrets.name\n");
     }
     if !dependencies.is_empty() {
         out.push_str(&format!(

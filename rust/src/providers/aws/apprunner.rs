@@ -10,6 +10,8 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
     } else {
         ""
     };
+    let specs = secret_specs(ir);
+    let mut secret_roles = String::new();
     let services = units
         .iter()
         .map(|&unit_idx| {
@@ -47,9 +49,14 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
+            let own: Vec<&SecretSpec> = specs
+                .iter()
+                .filter(|spec| spec.unit_idx == unit_idx)
+                .collect();
             let secret_todo = unit
                 .secrets
                 .iter()
+                .filter(|key| !injectable_runtime_secret(unit, key))
                 .map(|key| {
                     format!(
                         "# TODO(dodeploy): {} secret {}: value intentionally omitted; store it in Secrets Manager and wire it via runtime_environment_secrets",
@@ -80,6 +87,22 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                     "\n        runtime_environment_variables = {{ {env_vars} }}"
                 ));
             }
+            if !own.is_empty() {
+                let secrets = own
+                    .iter()
+                    .map(|spec| {
+                        format!(
+                            "{} = aws_secretsmanager_secret.{}.arn",
+                            quote(&spec.env_name),
+                            spec.label
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!(
+                    "\n        runtime_environment_secrets = {{ {secrets} }}"
+                ));
+            }
             if let Some(command) = &unit.command
                 && !command.is_empty()
             {
@@ -93,6 +116,57 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                 out.push_str(
                     "  auto_scaling_configuration_arn = aws_apprunner_auto_scaling_configuration_version.main.arn\n",
                 );
+            }
+            if !own.is_empty() {
+                let mut dependencies = vec![format!(
+                    "aws_iam_role_policy.apprunner_secrets_{label}"
+                )];
+                dependencies.extend(own.iter().map(|spec| {
+                    format!("aws_secretsmanager_secret_version.{}", spec.label)
+                }));
+                out.push_str(&format!(
+                    "  instance_configuration {{\n    instance_role_arn = aws_iam_role.apprunner_secrets_{label}.arn\n  }}\n  depends_on = [{}]\n",
+                    dependencies.join(", ")
+                ));
+                let resources = own
+                    .iter()
+                    .map(|spec| {
+                        format!("          aws_secretsmanager_secret.{}.arn", spec.label)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",\n");
+                secret_roles.push_str(&format!(
+                    r#"resource "aws_iam_role" "apprunner_secrets_{label}" {{
+  name = {role}
+  assume_role_policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect    = "Allow"
+      Principal = {{ Service = "tasks.apprunner.amazonaws.com" }}
+      Action    = "sts:AssumeRole"
+    }}]
+  }})
+}}
+
+resource "aws_iam_role_policy" "apprunner_secrets_{label}" {{
+  name = {policy}
+  role = aws_iam_role.apprunner_secrets_{label}.name
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = [
+{resources}
+      ]
+    }}]
+  }})
+}}
+
+"#,
+                    role = scoped_name(ir, &format!("apprunner-secrets-{label}"), 64),
+                    policy = scoped_name(ir, &format!("apprunner-secrets-{label}"), 128),
+                ));
             }
             out.push('}');
             out
@@ -130,6 +204,7 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
             scoped_name(ir, "apprunner", 32)
         ));
     }
+    out.push_str(&secret_roles);
     out.push_str(&services);
     out
 }

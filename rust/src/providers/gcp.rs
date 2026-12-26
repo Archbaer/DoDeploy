@@ -347,8 +347,13 @@ fn providers_tf(ir: &ProjectIR) -> String {
     } else {
         String::new()
     };
+    let google_version = if ir.compute.iter().any(runtime::is_continuous_worker) {
+        ">= 6.37.0, < 7.0.0"
+    } else {
+        "~> 6.0"
+    };
     format!(
-        "{HEADER}\nterraform {{\n  required_providers {{\n    google = {{\n      source  = \"hashicorp/google\"\n      version = \"~> 6.0\"\n    }}\n  }}\n{backend}}}\n\nprovider \"google\" {{\n  region = var.region\n}}\n"
+        "{HEADER}\nterraform {{\n  required_providers {{\n    google = {{\n      source  = \"hashicorp/google\"\n      version = \"{google_version}\"\n    }}\n  }}\n{backend}}}\n\nprovider \"google\" {{\n  region = var.region\n}}\n"
     )
 }
 
@@ -645,6 +650,14 @@ pub(crate) fn mounts_file_secret(unit: &ComputeUnit, path: &str) -> bool {
 }
 
 pub fn render(ir: &ProjectIR) -> RenderResult {
+    let mut result = render_project(ir);
+    if duplicate_label_message(ir).is_none() {
+        super::limitations::annotate(ProviderId::Gcp, ir, &mut result);
+    }
+    result
+}
+
+fn render_project(ir: &ProjectIR) -> RenderResult {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for datastore in ir.datastores.iter().filter(|datastore| {
         matches!(
@@ -680,6 +693,13 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         } else {
             None
         };
+        // Invalid PORT values already produce a deferred item for Cloud Run.
+        if !runtime::is_job(unit)
+            && !runtime::is_continuous_worker(unit)
+            && crate::providers::runtime::declared_port(unit).is_some()
+        {
+            diagnostics.extend(crate::providers::runtime::internal_port_diagnostic(unit));
+        }
         for (index, port) in unit
             .ports
             .iter()
@@ -691,6 +711,8 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             }
             let reason = if port.protocol == Protocol::Udp {
                 "UDP is not supported by Cloud Run ingress"
+            } else if runtime::is_continuous_worker(unit) {
+                "Cloud Run worker pools have no ingress"
             } else if unit.kind != ComputeKind::Web {
                 "Cloud Run jobs have no ingress"
             } else {
@@ -810,6 +832,7 @@ mod tests {
             entrypoint: None,
             healthcheck: None,
             depends_on: Vec::new(),
+            execution: None,
         }
     }
 
@@ -1062,24 +1085,28 @@ mod tests {
         let mut project = project(vec![stateful], vec![datastore]);
         project.storage.push(storage);
         let result = render(&project);
-        assert!(result
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message == "section \"stateful\" failed: stateful service(s) \"db-host\": GCE/VM rendering is not yet supported by this renderer"));
-        assert!(result
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message == "section \"datastore-mongo\" failed: datastore \"mongo\": no native managed MongoDB on GCP — Atlas or self-managed GCE is not rendered yet"));
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.is_manual_requirement()
+                && diag
+                    .message
+                    .starts_with("stateful service \"db-host\": no deployment was generated")
+                && diag.message.contains("Compute Engine")
+        }));
+        assert!(result.diagnostics.iter().any(|diag| {
+            diag.is_manual_requirement()
+                && diag
+                    .message
+                    .starts_with("datastore \"mongo\": MongoDB is not provisioned on GCP")
+                && diag.message.contains("MongoDB Atlas")
+        }));
         assert!(result
             .diagnostics
             .iter()
             .any(|diag| diag.message.starts_with("section \"storage-shared\" failed: volume \"shared\": Filestore rendering deferred")));
         assert!(
-            result
-                .files
-                .get("data.tf")
-                .unwrap()
-                .contains("# TODO(dodeploy): section \"datastore-mongo\" failed to render")
+            result.files.get("data.tf").unwrap().contains(
+                "# TODO(dodeploy): datastore \"mongo\": MongoDB is not provisioned on GCP"
+            )
         );
     }
 
@@ -1260,12 +1287,8 @@ mod tests {
                 .iter()
                 .any(|diag| diag.severity == DiagnosticSeverity::Error)
         );
-        assert!(
-            result
-                .files
-                .get("compute.tf")
-                .unwrap()
-                .contains("section \"stateful\" failed to render")
-        );
+        assert!(result.files.get("compute.tf").unwrap().contains(
+            "# TODO(dodeploy): stateful service \"legacy.one\": no deployment was generated"
+        ));
     }
 }

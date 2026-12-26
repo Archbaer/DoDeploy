@@ -76,6 +76,13 @@ pub enum ComputeTarget {
     Ec2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExecutionMode {
+    Continuous,
+    OneShot,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
@@ -214,6 +221,8 @@ pub struct ComputeUnit {
     pub name: String,
     pub source: Source,
     pub kind: ComputeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<ComputeTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -774,6 +783,7 @@ mod tests {
                 retries: 3,
             }),
             depends_on: Vec::new(),
+            execution: None,
         }
     }
 

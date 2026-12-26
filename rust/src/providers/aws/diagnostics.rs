@@ -46,12 +46,37 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
             ));
         }
 
-        if is_fargate_target(unit) && unit.kind != ComputeKind::Stateful {
+        let runtime = matches!(
+            unit.target,
+            Some(ComputeTarget::Ec2 | ComputeTarget::Apprunner)
+        );
+        if (is_fargate_target(unit) && unit.kind != ComputeKind::Stateful) || runtime {
             for key in unit_secret_keys(unit) {
-                let name = effective_secret_name(unit, key);
-                if is_file_secret(unit, key) {
+                if runtime && !injectable_runtime_secret(unit, key) {
                     notes.defer_compute(format!(
-                        "{}: file secret {} is translated to environment variable {}; confirm the application reads this variable or mount the secret file manually",
+                        "{}: secret {} has an unsupported environment variable name and requires manual injection; rename the variable to inject it automatically",
+                        quote(&unit.name),
+                        quote(key)
+                    ));
+                    continue;
+                }
+                let name = effective_secret_name(unit, key);
+                if is_file_secret(unit, key)
+                    && crate::providers::runtime::ec2_secret_file(unit, key).is_none()
+                {
+                    let reason = match unit.target {
+                        Some(ComputeTarget::Ec2) => {
+                            "; the EC2 file path is invalid or conflicts with another secret file"
+                        }
+                        Some(ComputeTarget::Apprunner) => {
+                            "; App Runner does not support secret file mounts"
+                        }
+                        _ => {
+                            "; use EC2 to mount the original file, or configure an application-specific file mount"
+                        }
+                    };
+                    notes.defer_compute(format!(
+                        "{}: file secret {} is translated to environment variable {}; confirm the application reads this variable or mount the secret file manually{reason}",
                         quote(&unit.name),
                         quote(key),
                         quote(name)

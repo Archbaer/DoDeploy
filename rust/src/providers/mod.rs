@@ -4,6 +4,8 @@ pub mod aws;
 pub mod azure;
 pub(crate) mod connections;
 pub mod gcp;
+mod limitations;
+pub(crate) mod runtime;
 pub mod shared;
 
 pub fn recommendations(provider: crate::ir::ProviderId, ir: &ProjectIR) -> Vec<Recommendation> {

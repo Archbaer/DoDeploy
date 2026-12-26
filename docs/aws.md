@@ -4,7 +4,7 @@ This page describes AWS-specific behavior. See [providers.md](providers.md) for 
 
 ## Images
 
-Published images, including Docker Hub images such as `bitnami/nginx:1.27`, are used directly. DoDeploy creates an ECR repository when a service has no image, has a build context, uses the `:local` tag, or uses a localhost registry. An image in an explicit external registry is still used directly when the service also has a build context. Digest pins are preserved, and changing an image reference produces a warning.
+Published images, including Docker Hub images such as `bitnami/nginx:1.27`, are used directly. DoDeploy creates an ECR repository when a service has no image, has a build context, uses the `:local` tag, or uses a local registry (localhost, a loopback address, or an unspecified address). An image in an explicit external registry is still used directly when the service also has a build context. Digest pins are preserved, and changing an image reference produces a warning.
 
 Deploy local images in stages:
 
@@ -20,11 +20,22 @@ For `DATABASE_DSN` and `REDIS_DSN`, DoDeploy selects the datastore named by the 
 
 `*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. Every URL in an environment value is rewritten. A warning identifies remaining environment values that refer to a Compose service name. These references also create the corresponding security group ingress rules.
 
-Each Fargate file secret (`*_FILE=/run/secrets/...`) is translated into an environment variable and produces a deferred item. Confirm that the application reads the environment variable, or mount the secret file manually. Defining both a file secret and its direct environment variable is a generation error.
+Each Fargate and App Runner file secret (`*_FILE=/run/secrets/...`) is translated into an environment variable and produces a deferred item. Confirm that the application reads the environment variable, or mount the secret file manually. EC2 mounts each valid file secret read-only at its original path and retains the `*_FILE` variable. Invalid or conflicting EC2 paths fall back to environment variables with a deferred item. Defining both a file secret and its direct environment variable is a generation error.
 
 Distinct secrets receive distinct Terraform variables. When two service and secret names normalize to the same variable name, the later one receives a numeric suffix and a warning.
 
 ECS services wait for the datastores, secret versions, and network rules they use. Terraform does not run database migrations; initialize schemas and create application users before starting the services.
+
+### EC2 and App Runner secrets
+
+EC2 and App Runner store application secrets in AWS Secrets Manager. Supply secret values through the sensitive variables in `variables.tf`; generated database and Redis connections are derived from the corresponding datastores.
+
+- **EC2:** The instance retrieves secrets during startup and passes environment secrets to Docker without placing their values in user data or command-line arguments. File secrets are stored under `/var/lib/dodeploy-secrets/`, in directories accessible only to root on the host, and mounted into the corresponding container. If a secret cannot be retrieved, startup stops before launching that container. The instance role can read only the secrets assigned to EC2 services. All containers on the shared EC2 instance should be treated as sharing that host's trust boundary; use separate deployments for mutually untrusted services. Existing ECR instance profiles are reused.
+- **App Runner:** Each service receives `runtime_environment_secrets` and its own instance role, which can read only that service's secrets.
+
+Secret names must begin with an ASCII letter or underscore and contain only ASCII letters, digits, underscores, dots, or hyphens. Other names remain deferred for manual injection.
+
+EC2 reads secrets only when its user data runs. Changing a secret value alone does not update a running EC2 container; replace the instance or refresh the container and its secrets manually. Review the Terraform plan when upgrading an existing EC2 deployment, because enabling secret injection changes its user data.
 
 ## Database credentials and validation
 
@@ -34,7 +45,7 @@ RDS and DocumentDB passwords must be printable ASCII and cannot contain `/`, `"`
 
 The first database uses `db_password`, and the first Redis datastore uses `redis_password`. Each additional database uses `<name>_admin_password`, and each additional Redis datastore uses `<name>_redis_password`. Every datastore must have a distinct password.
 
-Fargate applications connect to PostgreSQL and MySQL as `dodeploy_app` (or `dodeploy_app2`, and so on, if the administrator already uses that name). Terraform generates a separate password for each database. To create the user before starting applications:
+Fargate, EC2, and App Runner applications connect to PostgreSQL and MySQL as `dodeploy_app` (or `dodeploy_app2`, and so on, if the administrator already uses that name). Terraform generates a separate password for each database. To create the user before starting applications:
 
 1. Apply the database resources with targeted `-target` arguments, including `aws_db_instance.<label>` and `random_password.app_<label>`.
 2. Read the credentials from the sensitive outputs `db_<label>_application_username` and `db_<label>_application_password`. Terraform output names containing hyphens can be quoted, for example `terraform output -raw 'db_orders-db_application_password'`.

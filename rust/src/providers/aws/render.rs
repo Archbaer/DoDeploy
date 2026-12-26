@@ -133,6 +133,14 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
             continue;
         }
         for key in &unit.secrets {
+            if matches!(
+                unit.target,
+                Some(ComputeTarget::Ec2 | ComputeTarget::Apprunner)
+            ) {
+                // Supported runtime secrets are injected automatically; unsupported
+                // names are reported by collect_notes.
+                continue;
+            }
             let target = match unit.target {
                 Some(ComputeTarget::Ec2) => "manual provisioning on the EC2 box",
                 Some(ComputeTarget::Apprunner) => "App Runner secrets configuration",
