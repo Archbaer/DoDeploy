@@ -7,7 +7,7 @@ variable "project_name" {
 
 variable "environment" {
   type    = string
-  default = "dev"
+  default = "prod"
 
   validation {
     condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.environment))
@@ -29,5 +29,46 @@ variable "db_password" {
   type        = string
   sensitive   = true
   description = "Administrator password for managed databases — set via TF_VAR_db_password or a secrets backend"
+
+  validation {
+    condition = try(
+      length(var.db_password) >= 8 && length(var.db_password) <= 128 &&
+      (
+        (can(regex("[a-z]", var.db_password)) ? 1 : 0) +
+        (can(regex("[A-Z]", var.db_password)) ? 1 : 0) +
+        (can(regex("[0-9]", var.db_password)) ? 1 : 0) +
+        (can(regex("[^A-Za-z0-9_]", var.db_password)) ? 1 : 0)
+      ) >= 3,
+      false
+    )
+    error_message = "db_password must be 8-128 characters and contain at least three of: lowercase letters, uppercase letters, digits, and special characters."
+  }
+}
+
+variable "pg_app_password" {
+  type        = string
+  sensitive   = true
+  description = "Restricted application user password for database pg — set via TF_VAR_pg_app_password"
+
+  validation {
+    condition = try(
+      length(var.pg_app_password) >= 8 && length(var.pg_app_password) <= 128 &&
+      (
+        (can(regex("[a-z]", var.pg_app_password)) ? 1 : 0) +
+        (can(regex("[A-Z]", var.pg_app_password)) ? 1 : 0) +
+        (can(regex("[0-9]", var.pg_app_password)) ? 1 : 0) +
+        (can(regex("[^A-Za-z0-9_]", var.pg_app_password)) ? 1 : 0)
+      ) >= 3,
+      false
+    )
+    error_message = "pg_app_password must be 8-128 characters and contain at least three of: lowercase letters, uppercase letters, digits, and special characters."
+  }
+}
+
+variable "azure_legacy_container_apps" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Preserve an existing Consumption-only Container Apps environment and its undelegated subnet"
 }
 

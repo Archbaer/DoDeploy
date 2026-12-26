@@ -11,9 +11,14 @@ terraform {
       version = "~> 3.0"
     }
   }
-  backend "azurerm" {}
+  # Azure Storage encrypts state at rest and uses blob leases for state locking.
+  # Pass -backend-config with resource_group_name, storage_account_name, container_name and key.
+  backend "azurerm" {
+    use_azuread_auth = true
+  }
 }
 
 provider "azurerm" {
   features {}
 }
+# TODO(dodeploy): configure the Azure remote state backend with a private, encrypted storage account and Microsoft Entra ID authentication; retain blob lease locking

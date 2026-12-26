@@ -154,6 +154,15 @@ export function verifyTerraform(dir, options) {
       }
     }
   }
+  if (options.provider === "azure") {
+    for (const name of names) {
+      if (name === "azure_legacy_container_apps") {
+        values[name] = false;
+      } else if (name.endsWith("_admin_password") || name.endsWith("_app_password")) {
+        values[name] = `Synthetic-Test-Password-123!-${name}`;
+      }
+    }
+  }
   for (const [name, value] of Object.entries(options.variables ?? {})) {
     if (!names.includes(name)) {
       throw new Error(`cannot override undeclared Terraform variable: ${name}`);

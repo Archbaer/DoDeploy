@@ -36,7 +36,16 @@ resource "azurerm_subnet" "container_apps" {
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [cidrsubnet(var.vpc_cidr, 7, 0)]
 
-  # Consumption-only Container Apps environments need a /23 subnet; delegation applies to workload profiles.
+  dynamic "delegation" {
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {
+      name = "container-apps"
+      service_delegation {
+        name    = "Microsoft.App/environments"
+        actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+      }
+    }
+  }
 }
 
 resource "azurerm_container_app_environment" "main" {
@@ -44,6 +53,14 @@ resource "azurerm_container_app_environment" "main" {
   location                 = azurerm_resource_group.main.location
   resource_group_name      = azurerm_resource_group.main.name
   infrastructure_subnet_id = azurerm_subnet.container_apps.id
+
+  dynamic "workload_profile" {
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {
+      name                  = "Consumption"
+      workload_profile_type = "Consumption"
+    }
+  }
 }
 
 resource "azurerm_container_registry" "main" {
