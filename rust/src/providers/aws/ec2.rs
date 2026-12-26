@@ -67,7 +67,9 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 .join(" ");
             let mut env_parts = Vec::new();
             for (key, value) in &unit.env {
-                if unit.secrets.contains(key) {
+                if unit.secrets.contains(key)
+                    || crate::topology::secret_file_base(key, value).is_some()
+                {
                     continue;
                 }
                 let entry = escape_template_markers(&format!("{key}={value}"));
@@ -87,9 +89,14 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let image = match &unit.image {
-                Some(image) => shell_quote(&escape_template_markers(image)),
-                None => shell_quote(&format!("${{var.{}_image}}", tf_name(&unit.name))),
+            let image = if needs_ecr(unit) {
+                let label = tf_name(&unit.name);
+                let tag = image_tag(unit.image.as_deref());
+                shell_quote(&format!("${{aws_ecr_repository.{label}.repository_url}}:{tag}"))
+            } else {
+                shell_quote(&escape_template_markers(
+                    unit.image.as_deref().unwrap_or_default(),
+                ))
             };
             let name = docker_name(&unit.name);
             let entrypoint = if let Some(entrypoint) = &unit.entrypoint {
@@ -139,7 +146,6 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let meta_name = tf_name(&ir.meta.name);
     let mut out = String::from(
         r#"data "aws_ami" "al2023" {
   most_recent = true
@@ -153,7 +159,8 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
 "#,
     );
     out.push_str(&format!(
-        "resource \"aws_security_group\" \"ec2_box\" {{\n  name   = \"{meta_name}-box\"\n  vpc_id = aws_vpc.main.id\n{ingress}\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n}}\n\n"
+        "resource \"aws_security_group\" \"ec2_box\" {{\n  name   = {}\n  vpc_id = aws_vpc.main.id\n{ingress}\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 80\n    to_port     = 80\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"udp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n}}\n\n",
+        scoped_name(ir, "ec2-box", 255)
     ));
     out.push_str(
         r#"resource "aws_instance" "box" {

@@ -10,7 +10,6 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
     } else {
         ""
     };
-    let meta_name = tf_name(&ir.meta.name);
     let services = units
         .iter()
         .map(|&unit_idx| {
@@ -35,7 +34,10 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
             let env_vars = unit
                 .env
                 .iter()
-                .filter(|(key, _)| !unit.secrets.contains(key))
+                .filter(|(key, value)| {
+                    !unit.secrets.contains(key)
+                        && crate::topology::secret_file_base(key, value).is_none()
+                })
                 .map(|(key, value)| format!("{} = {}", quote(key), quote(value)))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -63,7 +65,7 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
             }
             out.push_str(&format!(
                 "resource \"aws_apprunner_service\" \"{label}\" {{\n  service_name = {}\n  source_configuration {{\n{auth_block}    image_repository {{\n      image_identifier      = {}\n      image_repository_type = {}\n      image_configuration {{\n        port = \"{port}\"",
-                quote(&format!("{meta_name}-{label}")),
+                scoped_name(ir, &label, 40),
                 unit_image(unit),
                 quote(repo_type)
             ));
@@ -86,9 +88,10 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut out = String::from(partition_data_source);
+    out.push_str("resource \"aws_iam_role\" \"apprunner_ecr\" {\n  name = ");
+    out.push_str(&scoped_name(ir, "apprunner-ecr", 64));
     out.push_str(
-        r#"resource "aws_iam_role" "apprunner_ecr" {
-  name_prefix = "dodeploy-apprunner-"
+        r#"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -99,7 +102,10 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
   })
 }
 
-resource "aws_iam_role_policy_attachment" "apprunner_ecr" {
+"#,
+    );
+    out.push_str(
+        r#"resource "aws_iam_role_policy_attachment" "apprunner_ecr" {
   role       = aws_iam_role.apprunner_ecr.name
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess"
 }

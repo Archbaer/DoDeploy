@@ -412,12 +412,126 @@ pub(super) fn protocol_str(protocol: Protocol) -> &'static str {
 }
 
 pub(super) fn unit_image(unit: &crate::ir::ComputeUnit) -> String {
-    if let Some(image) = &unit.image {
-        return quote(image);
+    if needs_ecr(unit) {
+        let label = tf_name(&unit.name);
+        let tag = image_tag(unit.image.as_deref());
+        return format!("\"${{aws_ecr_repository.{label}.repository_url}}:{tag}\"");
     }
+    quote(unit.image.as_deref().unwrap_or_default())
+}
+
+pub(super) fn needs_ecr(unit: &crate::ir::ComputeUnit) -> bool {
+    let Some(image) = &unit.image else {
+        return true;
+    };
+    let explicit_registry = image
+        .split_once('/')
+        .is_some_and(|(host, _)| host.contains('.') || host.contains(':') || host == "localhost");
+    if explicit_registry {
+        return false;
+    }
+    image.contains('/') || unit.build_context.is_some()
+}
+
+pub(super) fn image_tag(image: Option<&str>) -> &str {
+    let Some(image) = image else {
+        return "latest";
+    };
+    let without_digest = image.split('@').next().unwrap_or(image);
+    let last = without_digest.rsplit('/').next().unwrap_or(without_digest);
+    match last.rsplit_once(':') {
+        Some((_, tag)) if !tag.is_empty() => tag,
+        _ => "latest",
+    }
+}
+
+pub(super) fn truncate_label(label: &str, max_len: usize) -> String {
+    let mut out: String = label.chars().take(max_len).collect();
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "app".chars().take(max_len.max(1)).collect()
+    } else {
+        out
+    }
+}
+
+/// Raw HCL template body (without surrounding quotes) for a project/environment scoped name.
+pub(super) fn scoped_template(ir: &ProjectIR, suffix: &str, max_len: usize) -> String {
+    // Reserve two hyphens plus the longest validated environment value (8 chars).
+    let available = max_len.saturating_sub(10).max(2);
+    let suffix_label = tf_name(suffix);
+    let suffix_cap = available.saturating_sub(1).max(1);
+    let suffix_label = truncate_unique_suffix(&suffix_label, suffix_cap);
+    let project_budget = available.saturating_sub(suffix_label.len()).max(1);
+    let project = truncate_label(&tf_name(&ir.meta.name), project_budget);
+    format!("{project}-${{var.environment}}-{suffix_label}")
+}
+
+fn truncate_unique_suffix(label: &str, max_len: usize) -> String {
+    if label.len() <= max_len {
+        return label.to_string();
+    }
+    let hash = short_hash(label);
+    if max_len <= hash.len() + 1 {
+        return label.chars().take(max_len).collect();
+    }
+    let stem = truncate_label(label, max_len - hash.len() - 1);
+    format!("{stem}-{hash}")
+}
+
+fn short_hash(value: &str) -> String {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in value.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    format!("{hash:08x}")
+}
+
+/// Quoted HCL string template for a project/environment scoped name.
+pub(super) fn scoped_name(ir: &ProjectIR, suffix: &str, max_len: usize) -> String {
+    format!("\"{}\"", scoped_template(ir, suffix, max_len))
+}
+
+pub(super) fn escape_template_literal(value: &str) -> String {
+    let quoted = quote(value);
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+pub(super) fn secret_var_name(service: &str, key: &str) -> String {
+    let mut out = String::new();
+    for ch in format!("{service}_{key}").chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, '_');
+    }
+    if matches!(
+        out.as_str(),
+        "project_name"
+            | "environment"
+            | "region"
+            | "vpc_cidr"
+            | "certificate_arn"
+            | "db_password"
+            | "redis_password"
+            | "alarm_email"
+    ) {
+        out.push_str("_secret");
+    }
+    out
+}
+
+pub(super) fn secret_resource_label(service: &str, env_name: &str) -> String {
     format!(
-        "var.{}_image # TODO(dodeploy): build & push this image (see ECR recommendation)",
-        tf_name(&unit.name)
+        "secret_{}",
+        secret_var_name(service, env_name).to_ascii_lowercase()
     )
 }
 

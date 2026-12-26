@@ -1,5 +1,17 @@
 use super::*;
-use crate::ir::{ComputeUnit, Datastore, Meta, NetworkIR, Port, Source, StorageNode};
+use crate::ir::{
+    Budget, ComputeUnit, Datastore, DatastoreContract, Healthcheck, Meta, NetworkIR, Port,
+    SecurityGroupRule, Source, StorageNode,
+};
+
+fn attr_matches(text: &str, key: &str, fragment: &str) -> bool {
+    text.lines().any(|line| {
+        let Some((name, value)) = line.split_once('=') else {
+            return false;
+        };
+        name.trim() == key && value.contains(fragment)
+    })
+}
 
 fn unit(name: &str, kind: ComputeKind) -> ComputeUnit {
     ComputeUnit {
@@ -38,6 +50,7 @@ fn project(name: &str, compute: Vec<ComputeUnit>) -> ProjectIR {
         datastores: Vec::new(),
         storage: Vec::new(),
         network,
+        datastore_contracts: Vec::new(),
     }
 }
 
@@ -167,9 +180,15 @@ fn render_single_web_emits_expected_files_and_sections() {
             "outputs.tf"
         ]
     );
-    assert!(result.diagnostics.is_empty());
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].severity, DiagnosticSeverity::Warning);
+    assert!(result.diagnostics[0].message.contains("certificate_arn"));
+    assert!(result.diagnostics[0].message.contains("WAF"));
     assert!(result.files["providers.tf"].contains("version = \"~> 5.0\""));
+    assert!(result.files["providers.tf"].contains("hashicorp/random"));
     assert!(result.files["variables.tf"].contains("default = \"l1-web\""));
+    assert!(result.files["variables.tf"].contains("variable \"environment\""));
+    assert!(result.files["variables.tf"].contains("variable \"certificate_arn\""));
     assert!(result.files["network.tf"].contains("resource \"aws_lb_listener\" \"web_8080\""));
     assert!(
         result.files["network.tf"].contains("resource \"aws_security_group_rule\" \"ingress_0\"")
@@ -179,6 +198,7 @@ fn render_single_web_emits_expected_files_and_sections() {
         result.files["compute.tf"]
             .contains("portMappings = [{ containerPort = 80, protocol = \"tcp\" }]")
     );
+    assert!(result.files["compute.tf"].contains("deployment_circuit_breaker"));
     assert_eq!(
         result.files["outputs.tf"],
         format!("{HEADER}output \"alb_dns_name\" {{\n  value = aws_lb.main.dns_name\n}}")
@@ -320,15 +340,22 @@ fn ec2_user_data_escapes_hcl_template_markers() {
     assert!(ec2.contains("--entrypoint '/bin/$${SHELL}'"));
     assert!(ec2.contains("'$${ARG}'"));
     assert!(ec2.contains("'echo $${HOME} %%{ if x }y%%{ endif }'"));
-    assert!(!has_unescaped_marker(ec2, "${", '$'));
+    assert!(!has_unescaped_marker(
+        &ec2.replace("${var.environment}", ""),
+        "${",
+        '$'
+    ));
     assert!(!has_unescaped_marker(ec2, "%{", '%'));
 
     let mut builder = unit("builder", ComputeKind::Web);
     builder.target = Some(ComputeTarget::Ec2);
     builder.image = None;
     let result = render(&project("tpl", vec![builder]));
-    assert!(result.files["ec2.tf"].contains("'${var.builder_image}'"));
-    assert!(!result.files["ec2.tf"].contains("$${var.builder_image}"));
+    assert!(
+        result.files["ec2.tf"].contains("'${aws_ecr_repository.builder.repository_url}:latest'")
+    );
+    assert!(!result.files["ec2.tf"].contains("var.builder_image"));
+    assert!(!result.files["variables.tf"].contains("variable \"builder_image\""));
 }
 
 #[test]
@@ -573,4 +600,603 @@ fn duplicate_labels_cover_datastores_storage_and_suppress_derived_files() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(all.matches("data \"aws_partition\" \"current\"").count(), 1);
+}
+
+#[test]
+fn security_groups_keep_app_ingress_and_restrict_egress() {
+    let mut proxy = unit("proxy", ComputeKind::Web);
+    proxy.ports = vec![port(8080, Some(8080), true)];
+    let mut gateway = unit("gateway", ComputeKind::Web);
+    gateway.ports = vec![port(3000, None, false)];
+    let mut ir = project("minishop", vec![proxy, gateway]);
+    ir.network.security_group_rules.push(SecurityGroupRule {
+        from: "proxy".to_string(),
+        to: "gateway".to_string(),
+        port: 3000,
+    });
+    let result = render(&ir);
+    let network = &result.files["network.tf"];
+    assert!(network.contains("resource \"aws_security_group_rule\" \"ingress_0\""));
+    assert!(network.contains("source_security_group_id"));
+    assert!(network.contains("aws_security_group.service_gateway.id"));
+    assert!(attr_matches(network, "cidr_blocks", "[var.vpc_cidr]"));
+    assert!(attr_matches(network, "cidr_blocks", "[\"0.0.0.0/0\"]"));
+    assert!(attr_matches(network, "from_port", "443"));
+    assert!(network.contains("minishop-${var.environment}-gateway-sg"));
+    assert!(network.contains("minishop-${var.environment}-alb-sg"));
+    let offending_egress = network
+        .lines()
+        .zip(network.lines().skip(1))
+        .any(|(line, next)| {
+            line.contains("protocol") && line.contains("\"-1\"") && next.contains("0.0.0.0/0")
+        });
+    assert!(!offending_egress, "{network}");
+
+    let mut boxed = unit("box", ComputeKind::Web);
+    boxed.target = Some(ComputeTarget::Ec2);
+    let result = render(&project("minishop", vec![boxed]));
+    let ec2 = &result.files["ec2.tf"];
+    assert!(attr_matches(ec2, "cidr_blocks", "[var.vpc_cidr]"));
+    assert!(attr_matches(ec2, "from_port", "80"));
+    assert!(attr_matches(ec2, "from_port", "443"));
+    assert!(attr_matches(ec2, "from_port", "53"));
+    assert!(ec2.contains("minishop-${var.environment}-ec2-box"));
+    let offending_egress = ec2.lines().zip(ec2.lines().skip(1)).any(|(line, next)| {
+        line.contains("protocol") && line.contains("\"-1\"") && next.contains("0.0.0.0/0")
+    });
+    assert!(!offending_egress, "{ec2}");
+}
+
+#[test]
+fn alb_health_checks_and_optional_tls_listeners() {
+    let mut proxy = unit("proxy", ComputeKind::Web);
+    proxy.image = Some("minishop/proxy:local".to_string());
+    proxy.build_context = Some(".".to_string());
+    proxy.ports = vec![port(8080, Some(8080), true)];
+    proxy.healthcheck = Some(Healthcheck {
+        command: vec![
+            "CMD-SHELL".to_string(),
+            "wget -q -O /dev/null http://127.0.0.1:8080/readyz".to_string(),
+        ],
+        interval_seconds: 5,
+        timeout_seconds: 3,
+        retries: 12,
+    });
+    let result = render(&project("minishop", vec![proxy]));
+    let network = &result.files["network.tf"];
+    assert!(attr_matches(network, "path", "\"/readyz\""));
+    assert!(attr_matches(network, "interval", "5"));
+    assert!(attr_matches(network, "timeout", "3"));
+    assert!(attr_matches(network, "healthy_threshold", "2"));
+    assert!(attr_matches(network, "unhealthy_threshold", "10"));
+    assert!(attr_matches(network, "matcher", "\"200-399\""));
+    assert!(network.contains("for_each = var.certificate_arn != null ? [443, 80] : [8080]"));
+    assert!(network.contains("resource \"aws_lb_listener\" \"proxy_8080\""));
+    assert!(network.contains("resource \"aws_lb_listener\" \"proxy_8080_https\""));
+    assert!(attr_matches(
+        network,
+        "ssl_policy",
+        "\"ELBSecurityPolicy-TLS13-1-2-2021-06\""
+    ));
+    assert!(attr_matches(
+        network,
+        "certificate_arn",
+        "var.certificate_arn"
+    ));
+    assert!(attr_matches(network, "status_code", "\"HTTP_301\""));
+    assert!(attr_matches(network, "port", "443"));
+    assert!(attr_matches(network, "port", "80"));
+    let variables = &result.files["variables.tf"];
+    assert!(variables.contains("variable \"certificate_arn\""));
+    assert!(variables.contains("= null"));
+    assert!(network.contains("minishop-${var.environment}-tg-proxy"));
+    let compute = &result.files["compute.tf"];
+    assert!(!compute.contains("aws_lb_listener."));
+    assert!(compute.contains("aws_ecs_service"));
+    assert!(result.diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == DiagnosticSeverity::Warning
+            && diagnostic.message.contains("TLS")
+            && diagnostic.message.contains("WAF")
+    }));
+
+    let mut plain = unit("plain", ComputeKind::Web);
+    plain.image = Some("nginx:1.27-alpine".to_string());
+    plain.ports = vec![port(80, Some(8080), true)];
+    let result = render(&project("minishop", vec![plain]));
+    let network = &result.files["network.tf"];
+    assert!(attr_matches(network, "path", "\"/\""));
+    assert!(attr_matches(network, "interval", "30"));
+    assert!(attr_matches(network, "timeout", "5"));
+    assert!(attr_matches(network, "unhealthy_threshold", "3"));
+}
+
+#[test]
+fn cloud_map_rewrites_service_env_urls_and_preserves_others() {
+    let mut gateway = unit("gateway", ComputeKind::Web);
+    gateway.ports = vec![port(3000, None, false)];
+    gateway.env.insert(
+        "ORDERS_ENDPOINT".to_string(),
+        "http://orders:3001/readyz?x=1".to_string(),
+    );
+    gateway.env.insert(
+        "EXTERNAL".to_string(),
+        "https://example.com/api".to_string(),
+    );
+    gateway.env.insert(
+        "DB".to_string(),
+        "postgres://orders:pass@orders-db:5432/orders".to_string(),
+    );
+    gateway
+        .env
+        .insert("SELF".to_string(), "http://gateway:3000".to_string());
+    gateway.env.insert(
+        "ADMIN_ENDPOINT".to_string(),
+        "http://admin:secret@admin:8080".to_string(),
+    );
+    let mut orders = unit("orders", ComputeKind::Web);
+    orders.ports = vec![port(3001, None, false)];
+    orders.env.insert(
+        "INVENTORY_ENDPOINT".to_string(),
+        "http://inventory:3002".to_string(),
+    );
+    let mut inventory = unit("inventory", ComputeKind::Web);
+    inventory.ports = vec![port(3002, None, false)];
+    let mut admin = unit("admin", ComputeKind::Web);
+    admin.ports = vec![port(8080, None, false)];
+    let mut ir = project("minishop", vec![gateway, orders, inventory, admin]);
+    ir.network.service_discovery = true;
+    let result = render(&ir);
+    let compute = &result.files["compute.tf"];
+    assert!(compute.contains("http://orders.minishop.local:3001/readyz?x=1"));
+    assert!(compute.contains("http://inventory.minishop.local:3002"));
+    assert!(compute.contains("https://example.com/api"));
+    assert!(compute.contains("postgres://orders:pass@orders-db:5432/orders"));
+    assert!(compute.contains("http://gateway:3000"));
+    assert!(compute.contains("http://admin:secret@admin.minishop.local:8080"));
+    assert!(!compute.contains("admin.minishop.local:secret@admin"));
+    assert!(compute.contains("service_registries"));
+    assert!(result.files["network.tf"].contains("minishop.local"));
+
+    ir.network.service_discovery = false;
+    let result = render(&ir);
+    let compute = &result.files["compute.tf"];
+    assert!(compute.contains("http://orders:3001/readyz?x=1"));
+    assert!(!compute.contains("orders.minishop.local"));
+}
+
+#[test]
+fn rds_reconciles_contract_identity_and_lifecycle_controls() {
+    let mut orders = unit("orders", ComputeKind::Web);
+    orders.ports = vec![port(3001, None, false)];
+    let mut ir = project("minishop", vec![orders]);
+    ir.datastores = vec![Datastore {
+        name: "orders-db".to_string(),
+        engine: DatastoreEngine::Postgres,
+        version: Some("17".to_string()),
+        detected: true,
+    }];
+    ir.datastore_contracts = vec![DatastoreContract {
+        name: "orders-db".to_string(),
+        username: Some("orders".to_string()),
+        database: Some("orders".to_string()),
+    }];
+    ir.meta.budget = Budget::Production;
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(data, "username", "\"orders\""));
+    assert!(attr_matches(data, "db_name", "\"orders\""));
+    assert!(attr_matches(data, "deletion_protection", "true"));
+    assert!(attr_matches(data, "multi_az", "true"));
+    assert!(attr_matches(data, "backup_retention_period", "30"));
+    assert!(attr_matches(data, "skip_final_snapshot", "false"));
+    assert!(attr_matches(data, "publicly_accessible", "false"));
+    assert!(attr_matches(
+        data,
+        "identifier",
+        "\"minishop-${var.environment}-orders-db\""
+    ));
+    assert!(attr_matches(
+        data,
+        "final_snapshot_identifier",
+        "\"minishop-${var.environment}-orders-db-final\""
+    ));
+    assert!(attr_matches(
+        data,
+        "name",
+        "\"minishop-${var.environment}-db-subnets\""
+    ));
+
+    ir.meta.budget = Budget::Balanced;
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(data, "backup_retention_period", "7"));
+    assert!(attr_matches(data, "deletion_protection", "false"));
+    assert!(attr_matches(data, "multi_az", "false"));
+    assert!(attr_matches(data, "skip_final_snapshot", "false"));
+    assert!(attr_matches(data, "final_snapshot_identifier", "-final"));
+
+    ir.datastore_contracts.clear();
+    ir.compute[0].env.insert(
+        "PG".to_string(),
+        "postgres://shop@orders-db:5432/shop".to_string(),
+    );
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(data, "username", "\"shop\""));
+    assert!(attr_matches(data, "db_name", "\"shop\""));
+    ir.compute[0].env.clear();
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(data, "username", "\"dodeploy\""));
+    assert!(!attr_matches(data, "db_name", "\""));
+}
+
+#[test]
+fn redis_replication_group_uses_tls_auth_and_ha_in_production() {
+    let mut orders = unit("orders", ComputeKind::Web);
+    orders.ports = vec![port(3001, None, false)];
+    orders.env.insert(
+        "REDIS_DSN_FILE".to_string(),
+        "/run/secrets/redis_dsn".to_string(),
+    );
+    orders.secrets = vec!["REDIS_DSN_FILE".to_string()];
+    let mut ir = project("minishop", vec![orders]);
+    ir.datastores = vec![Datastore {
+        name: "redis".to_string(),
+        engine: DatastoreEngine::Redis,
+        version: Some("8-alpine".to_string()),
+        detected: true,
+    }];
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(data.contains("resource \"aws_elasticache_replication_group\" \"redis\""));
+    assert!(!data.contains("aws_elasticache_cluster"));
+    assert!(attr_matches(data, "transit_encryption_enabled", "true"));
+    assert!(attr_matches(data, "at_rest_encryption_enabled", "true"));
+    assert!(attr_matches(data, "auth_token", "var.redis_password"));
+    assert!(attr_matches(data, "automatic_failover_enabled", "false"));
+    assert!(attr_matches(data, "multi_az_enabled", "false"));
+    assert!(attr_matches(data, "num_cache_clusters", "1"));
+    assert!(attr_matches(data, "snapshot_retention_limit", "0"));
+    assert!(attr_matches(data, "engine", "\"redis\""));
+    assert!(attr_matches(data, "node_type", "\"cache.t3.micro\""));
+    assert!(attr_matches(
+        data,
+        "replication_group_id",
+        "\"minishop-${var.environment}-redis\""
+    ));
+    assert!(
+        result.files["outputs.tf"]
+            .contains("aws_elasticache_replication_group.redis.primary_endpoint_address")
+    );
+    let variables = &result.files["variables.tf"];
+    assert!(variables.contains("variable \"redis_password\""));
+    let redis_var = variables
+        .split("variable \"redis_password\" {")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    assert!(!redis_var.contains("default"));
+    assert!(redis_var.contains("sensitive"));
+    let compute = &result.files["compute.tf"];
+    assert!(compute.contains(
+        "rediss://:${urlencode(var.redis_password)}@${aws_elasticache_replication_group.redis.primary_endpoint_address}:6379/0"
+    ));
+
+    ir.meta.budget = Budget::Production;
+    let result = render(&ir);
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(data, "num_cache_clusters", "2"));
+    assert!(attr_matches(data, "automatic_failover_enabled", "true"));
+    assert!(attr_matches(data, "multi_az_enabled", "true"));
+    assert!(attr_matches(data, "snapshot_retention_limit", "7"));
+}
+
+#[test]
+fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
+    let mut orders = unit("orders", ComputeKind::Web);
+    orders.ports = vec![port(3001, None, false)];
+    orders.env.insert(
+        "DATABASE_DSN_FILE".to_string(),
+        "/run/secrets/database_dsn".to_string(),
+    );
+    orders.env.insert(
+        "REDIS_DSN_FILE".to_string(),
+        "/run/secrets/redis_dsn".to_string(),
+    );
+    orders
+        .env
+        .insert("API_KEY".to_string(), "raw-secret".to_string());
+    orders.secrets = vec![
+        "DATABASE_DSN_FILE".to_string(),
+        "REDIS_DSN_FILE".to_string(),
+        "API_KEY".to_string(),
+    ];
+    let mut ir = project("minishop", vec![orders]);
+    ir.datastores = vec![
+        Datastore {
+            name: "orders-db".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: Some("17".to_string()),
+            detected: true,
+        },
+        Datastore {
+            name: "redis".to_string(),
+            engine: DatastoreEngine::Redis,
+            version: Some("8-alpine".to_string()),
+            detected: true,
+        },
+    ];
+    ir.datastore_contracts = vec![DatastoreContract {
+        name: "orders-db".to_string(),
+        username: Some("orders".to_string()),
+        database: Some("orders".to_string()),
+    }];
+    let result = render(&ir);
+    let all = result
+        .files
+        .values()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!all.contains("/run/secrets/"));
+    assert!(!all.contains("raw-secret"));
+    assert!(!all.contains("DATABASE_DSN_FILE"));
+    assert!(!all.contains("REDIS_DSN_FILE"));
+    let compute = &result.files["compute.tf"];
+    assert!(compute.contains(
+        "{ name = \"DATABASE_DSN\", valueFrom = aws_secretsmanager_secret.secret_orders_database_dsn.arn }"
+    ));
+    assert!(compute.contains(
+        "{ name = \"REDIS_DSN\", valueFrom = aws_secretsmanager_secret.secret_orders_redis_dsn.arn }"
+    ));
+    assert!(compute.contains(
+        "{ name = \"API_KEY\", valueFrom = aws_secretsmanager_secret.secret_orders_api_key.arn }"
+    ));
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"minishop-${var.environment}-secret-orders-database-dsn\""
+    ));
+    assert!(compute.contains(
+        "postgres://orders:${urlencode(var.db_password)}@${aws_db_instance.orders-db.address}:5432/orders?sslmode=require"
+    ));
+    assert!(compute.contains(
+        "rediss://:${urlencode(var.redis_password)}@${aws_elasticache_replication_group.redis.primary_endpoint_address}:6379/0"
+    ));
+    assert!(compute.contains("secret_string = var.orders_API_KEY"));
+    assert!(compute.contains("secretsmanager:GetSecretValue"));
+    assert!(compute.contains("resource \"aws_iam_role_policy\" \"ecs_secrets\""));
+    assert!(compute.contains("aws_iam_role_policy.ecs_secrets"));
+    assert!(
+        compute
+            .contains("depends_on = [aws_secretsmanager_secret_version.secret_orders_database_dsn")
+    );
+    assert!(result.files["variables.tf"].contains("variable \"orders_API_KEY\""));
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("secret"))
+    );
+
+    let mut runner = unit("web", ComputeKind::Web);
+    runner.target = Some(ComputeTarget::Apprunner);
+    runner.image = Some("public.ecr.aws/x/web:v1".to_string());
+    runner.env.insert(
+        "DATABASE_DSN_FILE".to_string(),
+        "/run/secrets/database_dsn".to_string(),
+    );
+    runner.secrets = vec!["DATABASE_DSN_FILE".to_string()];
+    let result = render(&project("minishop", vec![runner]));
+    let app = &result.files["apprunner.tf"];
+    assert!(app.contains("secret \"DATABASE_DSN_FILE\""));
+    assert!(!app.contains("/run/secrets/"));
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("App Runner"))
+    );
+
+    let mut boxed = unit("box", ComputeKind::Web);
+    boxed.target = Some(ComputeTarget::Ec2);
+    boxed.env.insert(
+        "DATABASE_DSN_FILE".to_string(),
+        "/run/secrets/database_dsn".to_string(),
+    );
+    boxed.secrets = vec!["DATABASE_DSN_FILE".to_string()];
+    let result = render(&project("minishop", vec![boxed]));
+    let ec2 = &result.files["ec2.tf"];
+    assert!(ec2.contains("secret \"DATABASE_DSN_FILE\""));
+    assert!(!ec2.contains("/run/secrets/"));
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("EC2"))
+    );
+}
+
+#[test]
+fn ecr_repositories_images_and_logging_for_local_builds() {
+    let mut proxy = unit("proxy", ComputeKind::Web);
+    proxy.image = Some("minishop/proxy:local".to_string());
+    proxy.build_context = Some(".".to_string());
+    proxy.ports = vec![port(8080, Some(8080), true)];
+    let mut worker = unit("worker", ComputeKind::Worker);
+    worker.image = None;
+    worker.build_context = Some("./worker".to_string());
+    let mut external = unit("external", ComputeKind::Worker);
+    external.image = Some("ghcr.io/acme/api:2.1.0".to_string());
+    let result = render(&project("minishop", vec![proxy, worker, external]));
+    let compute = &result.files["compute.tf"];
+    assert!(compute.contains("resource \"aws_ecr_repository\" \"proxy\""));
+    assert!(compute.contains("resource \"aws_ecr_repository\" \"worker\""));
+    assert!(!compute.contains("resource \"aws_ecr_repository\" \"external\""));
+    assert!(compute.contains("minishop-${var.environment}-proxy"));
+    assert!(compute.contains("image_tag_mutability = \"IMMUTABLE\""));
+    assert!(compute.contains("scan_on_push = true"));
+    assert!(compute.contains("\"${aws_ecr_repository.proxy.repository_url}:local\""));
+    assert!(compute.contains("\"${aws_ecr_repository.worker.repository_url}:latest\""));
+    assert!(compute.contains("\"ghcr.io/acme/api:2.1.0\""));
+    assert!(compute.contains("resource \"aws_cloudwatch_log_group\" \"proxy\""));
+    assert!(compute.contains("name = \"/ecs/minishop-${var.environment}-proxy\""));
+    assert!(compute.contains("logDriver = \"awslogs\""));
+    assert!(compute.contains("aws_cloudwatch_log_group.proxy.name"));
+    assert!(compute.contains("\"awslogs-stream-prefix\" = \"ecs\""));
+    assert!(compute.contains("AmazonECSTaskExecutionRolePolicy"));
+    assert!(compute.contains("docker push"));
+    assert!(!compute.contains("TODO(dodeploy)"));
+    let variables = &result.files["variables.tf"];
+    assert!(!variables.contains("variable \"proxy_image\""));
+    assert!(!variables.contains("variable \"worker_image\""));
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("certificate_arn"))
+    );
+}
+
+#[test]
+fn production_controls_alarms_naming_and_s3_backend() {
+    let mut proxy = unit("proxy", ComputeKind::Web);
+    proxy.image = Some("minishop/proxy:local".to_string());
+    proxy.build_context = Some(".".to_string());
+    proxy.ports = vec![port(8080, Some(8080), true)];
+    let mut ir = project("minishop", vec![proxy]);
+    ir.datastores = vec![Datastore {
+        name: "orders-db".to_string(),
+        engine: DatastoreEngine::Postgres,
+        version: Some("17".to_string()),
+        detected: true,
+    }];
+    ir.datastore_contracts = vec![DatastoreContract {
+        name: "orders-db".to_string(),
+        username: Some("orders".to_string()),
+        database: Some("orders".to_string()),
+    }];
+    ir.storage = vec![StorageNode {
+        name: "assets".to_string(),
+        kind: StorageKind::StaticAssets,
+        source: Source::Compose,
+        shared_by: Vec::new(),
+        size_gb: None,
+    }];
+    ir.meta.budget = Budget::Production;
+    let result = render(&ir);
+    let providers = &result.files["providers.tf"];
+    assert!(providers.contains("backend \"s3\" {}"));
+    assert!(providers.contains("hashicorp/random"));
+    let variables = &result.files["variables.tf"];
+    assert!(variables.contains("variable \"environment\""));
+    assert!(variables.contains("validation"));
+    assert!(variables.contains("default     = \"dev\""));
+    let network = &result.files["network.tf"];
+    assert!(attr_matches(
+        network,
+        "name",
+        "\"minishop-${var.environment}-alb\""
+    ));
+    assert!(attr_matches(
+        network,
+        "name",
+        "\"minishop-${var.environment}-alb-sg\""
+    ));
+    assert!(attr_matches(
+        network,
+        "name",
+        "\"minishop-${var.environment}-tg-proxy\""
+    ));
+    let compute = &result.files["compute.tf"];
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"minishop-${var.environment}-cluster\""
+    ));
+    assert!(attr_matches(
+        compute,
+        "family",
+        "\"minishop-${var.environment}-proxy\""
+    ));
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"minishop-${var.environment}-ecs-execution\""
+    ));
+    assert!(compute.contains("deployment_circuit_breaker"));
+    assert!(compute.contains("enable   = true"));
+    assert!(compute.contains("rollback = true"));
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"/ecs/minishop-${var.environment}-proxy\""
+    ));
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"minishop-${var.environment}-alerts\""
+    ));
+    assert!(compute.contains("HTTPCode_ELB_5XX_Count"));
+    assert!(compute.contains("CPUUtilization"));
+    assert!(compute.contains("aws_sns_topic.alerts.arn"));
+    assert!(compute.contains("aws_lb.main.arn_suffix"));
+    assert!(compute.contains("aws_db_instance.orders-db.identifier"));
+    assert!(compute.contains("aws_sns_topic_subscription"));
+    assert!(attr_matches(
+        compute,
+        "alarm_name",
+        "\"minishop-${var.environment}-alb-5xx\""
+    ));
+    let data = &result.files["data.tf"];
+    assert!(attr_matches(
+        data,
+        "identifier",
+        "\"minishop-${var.environment}-orders-db\""
+    ));
+    assert!(data.contains("resource \"random_id\" \"bucket_assets\""));
+    assert!(attr_matches(data, "byte_length", "3"));
+    assert!(data.contains("${random_id.bucket_assets.hex}"));
+    assert!(data.contains("minishop-${var.environment}-assets"));
+
+    ir.meta.budget = Budget::Balanced;
+    let result = render(&ir);
+    assert!(!result.files["providers.tf"].contains("backend \"s3\""));
+}
+
+#[test]
+fn scoped_names_avoid_truncation_collisions_and_reserved_vars() {
+    let ir = project("orders-service-with-long-name", Vec::new());
+    let first = scoped_template(&ir, "tg-orders-service_8080", 32);
+    let second = scoped_template(&ir, "tg-orders-service_8081", 32);
+    assert_ne!(first, second);
+    let rendered_first = first.replace("${var.environment}", "dev");
+    let rendered_second = second.replace("${var.environment}", "dev");
+    assert!(rendered_first.len() <= 32, "{rendered_first}");
+    assert!(rendered_second.len() <= 32, "{rendered_second}");
+    assert_eq!(secret_var_name("db", "password"), "db_password_secret");
+    assert_ne!(secret_var_name("db", "password"), "db_password");
+}
+
+#[test]
+fn multi_route_tls_uses_unique_host_ports_without_redirect() {
+    let mut frontend = unit("frontend", ComputeKind::Web);
+    frontend.image = Some("nginx:1.27".to_string());
+    frontend.ports = vec![port(80, Some(80), true)];
+    let mut backend = unit("backend", ComputeKind::Web);
+    backend.image = Some("nginx:1.27".to_string());
+    backend.ports = vec![port(8080, Some(8080), true)];
+    let result = render(&project("multi", vec![frontend, backend]));
+    let network = result.files.get("network.tf").unwrap();
+    assert!(network.contains("resource \"aws_lb_listener\" \"frontend_80_https\""));
+    assert!(network.contains("resource \"aws_lb_listener\" \"backend_8080_https\""));
+    assert!(!network.contains("resource \"aws_lb_listener\" \"http_redirect\""));
+    assert!(
+        !network
+            .lines()
+            .any(|line| line.trim_start().starts_with("port") && line.trim_end().ends_with("= 443"))
+    );
 }

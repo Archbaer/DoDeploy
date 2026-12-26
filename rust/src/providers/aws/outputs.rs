@@ -34,7 +34,7 @@ pub(super) fn outputs_tf(ir: &ProjectIR) -> String {
             ));
         } else if datastore.engine == DatastoreEngine::Redis {
             lines.push(format!(
-                "output \"cache_{label}_address\" {{\n  value = aws_elasticache_cluster.{label}.cache_nodes[0].address\n}}"
+                "output \"cache_{label}_address\" {{\n  value = aws_elasticache_replication_group.{label}.primary_endpoint_address\n}}"
             ));
         } else {
             lines.push(format!(

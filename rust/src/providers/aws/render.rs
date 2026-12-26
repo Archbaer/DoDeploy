@@ -117,7 +117,16 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
             ));
         }
     }
-    for unit in &ir.compute {
+    if !routes.is_empty() && dup_error.is_none() {
+        diagnostics.push(Diagnostic::warning(
+            DiagnosticStage::Render,
+            "public web routes listen on HTTP unless var.certificate_arn is set — TLS is not guaranteed by default, and the ALB provides no application-level auth or AWS WAF; configure certificate_arn and review app auth/WAF before production exposure".to_string(),
+        ));
+    }
+    for (unit_idx, unit) in ir.compute.iter().enumerate() {
+        if fargate_units.contains(&unit_idx) {
+            continue;
+        }
         for key in &unit.secrets {
             let target = match unit.target {
                 Some(ComputeTarget::Ec2) => "manual provisioning on the EC2 box",
@@ -183,9 +192,13 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
         }
     } else {
         render_sections(vec![
+            ("container-registry".to_string(), Ok(ecr_section(ir))),
             ("ecs-cluster".to_string(), Ok(ecs_cluster_section(ir))),
+            ("secrets".to_string(), Ok(secrets_section(ir))),
+            ("logging".to_string(), Ok(logging_section(ir))),
             ("task-definitions".to_string(), Ok(task_def_section(ir))),
             ("ecs-services".to_string(), Ok(ecs_service_section(ir))),
+            ("monitoring".to_string(), Ok(monitoring_section(ir))),
             ("stateful".to_string(), stateful_section(ir)),
         ])
     };
@@ -202,7 +215,7 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
         for datastore in &ir.datastores {
             data_sections.push((
                 format!("datastore-{}", datastore.name),
-                Ok(datastore_block(datastore)),
+                Ok(datastore_block(ir, datastore)),
             ));
         }
         for storage in &ir.storage {
@@ -219,7 +232,7 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
     diagnostics.extend(data.diagnostics);
 
     let mut files: IndexMap<String, String> = IndexMap::new();
-    files.insert("providers.tf".to_string(), providers_tf());
+    files.insert("providers.tf".to_string(), providers_tf(ir));
     files.insert(
         "variables.tf".to_string(),
         variables_tf(ir, dup_error.is_none()),

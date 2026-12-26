@@ -8,13 +8,10 @@ pub(super) fn datastore_network_section(ir: &ProjectIR) -> String {
             DatastoreEngine::Postgres | DatastoreEngine::Mysql
         )
     }) {
-        groups.push(
-            r#"resource "aws_db_subnet_group" "main" {
-  name_prefix = "dodeploy-"
-  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]
-}"#
-            .to_string(),
-        );
+        groups.push(format!(
+            "resource \"aws_db_subnet_group\" \"main\" {{\n  name = {}\n  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n}}",
+            scoped_name(ir, "db-subnets", 255)
+        ));
     }
     if ir
         .datastores
@@ -22,8 +19,8 @@ pub(super) fn datastore_network_section(ir: &ProjectIR) -> String {
         .any(|datastore| datastore.engine == DatastoreEngine::Redis)
     {
         groups.push(format!(
-            "resource \"aws_elasticache_subnet_group\" \"main\" {{\n  name = \"{}-cache\"\n  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n}}",
-            tf_name(&ir.meta.name)
+            "resource \"aws_elasticache_subnet_group\" \"main\" {{\n  name = {}\n  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n}}",
+            scoped_name(ir, "cache-subnets", 255)
         ));
     }
     if ir.datastores.iter().any(|datastore| {
@@ -32,42 +29,68 @@ pub(super) fn datastore_network_section(ir: &ProjectIR) -> String {
             DatastoreEngine::Postgres | DatastoreEngine::Mysql | DatastoreEngine::Redis
         )
     }) {
-        groups.push(
-            r#"resource "aws_docdb_subnet_group" "main" {
-  name_prefix = "dodeploy-"
-  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]
-}"#
-            .to_string(),
-        );
+        groups.push(format!(
+            "resource \"aws_docdb_subnet_group\" \"main\" {{\n  name = {}\n  subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n}}",
+            scoped_name(ir, "docdb-subnets", 255)
+        ));
     }
     groups.join("\n\n")
 }
 
-pub(super) fn datastore_block(datastore: &Datastore) -> String {
+pub(super) fn datastore_block(ir: &ProjectIR, datastore: &Datastore) -> String {
+    match datastore.engine {
+        DatastoreEngine::Postgres | DatastoreEngine::Mysql => rds_block(ir, datastore),
+        DatastoreEngine::Redis => redis_block(ir, datastore),
+        _ => docdb_block(ir, datastore),
+    }
+}
+
+fn rds_block(ir: &ProjectIR, datastore: &Datastore) -> String {
     let label = tf_name(&datastore.name);
-    if datastore.engine == DatastoreEngine::Postgres || datastore.engine == DatastoreEngine::Mysql {
-        let engine = if datastore.engine == DatastoreEngine::Postgres {
-            "postgres"
-        } else {
-            "mysql"
-        };
-        let version = resolve_database_version(ProviderId::Aws, datastore).version;
-        return format!(
-            "resource \"aws_db_instance\" \"{label}\" {{\n  identifier           = {}\n  engine               = {}\n  engine_version       = {}\n  instance_class       = \"db.t3.micro\"\n  allocated_storage    = 20\n  username             = \"dodeploy\"\n  password             = var.db_password\n  skip_final_snapshot  = true\n  db_subnet_group_name = aws_db_subnet_group.main.name\n  vpc_security_group_ids = [aws_security_group.service_{label}.id]\n  publicly_accessible = false\n}}",
-            quote(&label),
-            quote(engine),
-            quote(&version)
-        );
+    let postgres = datastore.engine == DatastoreEngine::Postgres;
+    let engine = if postgres { "postgres" } else { "mysql" };
+    let version = resolve_database_version(ProviderId::Aws, datastore).version;
+    let identity = database_identity(ir, datastore);
+    let username = identity.username.unwrap_or_else(|| "dodeploy".to_string());
+    let production = ir.meta.budget == Budget::Production;
+    let backup_retention = if production { 30 } else { 7 };
+    let identifier = scoped_name(ir, &label, 63);
+    let final_snapshot = format!("\"{}-final\"", scoped_template(ir, &label, 63));
+    let mut attrs = format!(
+        "  identifier                 = {identifier}\n  engine                     = {}\n  engine_version             = {}\n  instance_class             = \"db.t3.micro\"\n  allocated_storage          = 20\n  username                   = {}\n",
+        quote(engine),
+        quote(&version),
+        quote(&username)
+    );
+    if let Some(database) = identity.database {
+        attrs.push_str(&format!(
+            "  db_name                    = {}\n",
+            quote(&database)
+        ));
     }
-    if datastore.engine == DatastoreEngine::Redis {
-        return format!(
-            "resource \"aws_elasticache_cluster\" \"{label}\" {{\n  cluster_id      = {}\n  engine          = \"redis\"\n  node_type       = \"cache.t3.micro\"\n  num_cache_nodes = 1\n  subnet_group_name = aws_elasticache_subnet_group.main.name\n  security_group_ids = [aws_security_group.service_{label}.id]\n}}",
-            quote(&label)
-        );
-    }
+    attrs.push_str(&format!(
+        "  password                   = var.db_password\n  backup_retention_period    = {backup_retention}\n  deletion_protection        = {production}\n  multi_az                   = {production}\n  skip_final_snapshot        = false\n  final_snapshot_identifier  = {final_snapshot}\n  db_subnet_group_name       = aws_db_subnet_group.main.name\n  vpc_security_group_ids     = [aws_security_group.service_{label}.id]\n  publicly_accessible        = false"
+    ));
+    format!("resource \"aws_db_instance\" \"{label}\" {{\n{attrs}\n}}")
+}
+
+fn redis_block(ir: &ProjectIR, datastore: &Datastore) -> String {
+    let label = tf_name(&datastore.name);
+    let production = ir.meta.budget == Budget::Production;
+    let clusters = if production { 2 } else { 1 };
+    let retention = if production { 7 } else { 0 };
+    let raw = scoped_template(ir, &label, 40);
+    format!(
+        "resource \"aws_elasticache_replication_group\" \"{label}\" {{\n  replication_group_id       = {}\n  description                = \"Managed Redis cache for {raw}\"\n  engine                     = \"redis\"\n  node_type                  = \"cache.t3.micro\"\n  port                       = 6379\n  subnet_group_name          = aws_elasticache_subnet_group.main.name\n  security_group_ids         = [aws_security_group.service_{label}.id]\n  transit_encryption_enabled = true\n  at_rest_encryption_enabled = true\n  auth_token                 = var.redis_password\n  automatic_failover_enabled = {production}\n  multi_az_enabled           = {production}\n  num_cache_clusters         = {clusters}\n  snapshot_retention_limit   = {retention}\n}}",
+        scoped_name(ir, &label, 40)
+    )
+}
+
+fn docdb_block(ir: &ProjectIR, datastore: &Datastore) -> String {
+    let label = tf_name(&datastore.name);
     format!(
         "resource \"aws_docdb_cluster\" \"{label}\" {{\n  cluster_identifier  = {}\n  engine              = \"docdb\"\n  master_username     = \"dodeploy\"\n  master_password     = var.db_password\n  skip_final_snapshot = true\n  db_subnet_group_name = aws_docdb_subnet_group.main.name\n  vpc_security_group_ids = [aws_security_group.service_{label}.id]\n}}\n\nresource \"aws_docdb_cluster_instance\" \"{label}\" {{\n  cluster_identifier = aws_docdb_cluster.{label}.id\n  instance_class     = \"db.t3.medium\"\n}}",
-        quote(&label)
+        scoped_name(ir, &label, 63)
     )
 }
 
@@ -79,8 +102,10 @@ pub(super) fn storage_block(storage: &StorageNode, ir: &ProjectIR) -> String {
             json_string(&storage.name)
         );
     }
+    let base = scoped_template(ir, &label, 56);
+    let random_label = format!("bucket_{label}");
+    let bucket = format!("\"{base}-${{random_id.{random_label}.hex}}\"");
     format!(
-        "resource \"aws_s3_bucket\" \"{label}\" {{\n  bucket = \"{}-{label}\"\n  tags   = {{ Project = var.project_name }}\n}}\n\nresource \"aws_s3_bucket_public_access_block\" \"{label}\" {{\n  bucket = aws_s3_bucket.{label}.id\n\n  block_public_acls       = true\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}}",
-        tf_name(&ir.meta.name)
+        "resource \"random_id\" \"{random_label}\" {{\n  byte_length = 3\n}}\n\nresource \"aws_s3_bucket\" \"{label}\" {{\n  bucket = {bucket}\n  tags   = {{ Project = var.project_name }}\n}}\n\nresource \"aws_s3_bucket_public_access_block\" \"{label}\" {{\n  bucket = aws_s3_bucket.{label}.id\n\n  block_public_acls       = true\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}}"
     )
 }
