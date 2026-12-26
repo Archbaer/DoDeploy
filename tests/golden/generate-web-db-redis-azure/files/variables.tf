@@ -52,14 +52,3 @@ variable "azure_legacy_container_apps" {
   description = "Preserve an existing Consumption-only Container Apps environment and its undelegated subnet"
 }
 
-variable "api__database_url" {
-  type        = string
-  sensitive   = true
-  description = "Sensitive value for service api env DATABASE_URL — set via TF_VAR_api__database_url or a secrets backend"
-}
-
-variable "api__redis_url" {
-  type        = string
-  sensitive   = true
-  description = "Sensitive value for service api env REDIS_URL — set via TF_VAR_api__redis_url or a secrets backend"
-}

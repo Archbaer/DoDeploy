@@ -507,7 +507,7 @@ fn truncate_unique_suffix(label: &str, max_len: usize) -> String {
     format!("{stem}-{hash}")
 }
 
-fn short_hash(value: &str) -> String {
+pub(super) fn short_hash(value: &str) -> String {
     let mut hash: u32 = 2_166_136_261;
     for byte in value.bytes() {
         hash ^= u32::from(byte);

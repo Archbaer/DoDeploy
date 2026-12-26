@@ -16,11 +16,23 @@ EC2 instances that use private ECR images receive an instance profile limited to
 
 ## Connections and secrets
 
-For `DATABASE_DSN` and `REDIS_DSN`, DoDeploy selects the datastore named by the original connection URL. If there is no original URL, it uses a matching host variable, then the service's dependencies, then the only compatible datastore. If the connection is external, ambiguous, or incompatible, generation emits a deferred item and a sensitive Terraform variable for the complete connection string. Supply that variable before applying.
+For `DATABASE_DSN`, `REDIS_DSN`, `DATABASE_URL`, `DATABASE_URI`, `DB_URL`, `DB_URI`, `DB_DSN`, `REDIS_URL`, and `REDIS_URI`, including prefixed forms such as `ORDERS_DATABASE_URL`, `ORDERS_DATABASE_URI`, and `SESSION_REDIS_URL`, DoDeploy selects the datastore named by the original connection URL. If there is no original URL, it uses a matching host variable, then the service's dependencies, then the only compatible datastore. If the connection is external, ambiguous, or incompatible, generation emits a deferred item and a sensitive Terraform variable for the complete connection string. Supply that variable before applying.
 
 Every environment variable containing a URL to a managed PostgreSQL, MySQL, Redis, or DocumentDB datastore uses the same connection synthesis, regardless of the variable name. Fargate stores the generated authenticated connection in Secrets Manager. If the value contains multiple URLs or cannot be synthesized, generation emits a deferred item and requests a user-supplied secret. EC2 and App Runner omit these connections and report that manual injection is required.
 
-`*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. A standalone database or Redis port is paired with the corresponding connection URL first. Ports for external connections retain their original values. If the target is unclear, the original port is retained and generation emits a deferred item. A warning identifies remaining environment values that refer to a Compose service name. These references also create the corresponding security group ingress rules.
+`*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. A standalone database or Redis port is paired with the corresponding connection URL first. Ports for external connections retain their original values. If the target is unclear, the original port is retained and generation emits a deferred item. These references also create the corresponding security group ingress rules.
+
+Credential-free HTTP and WebSocket URLs to another service are rewritten even when their variable name classifies them as secrets, and the rewritten value remains in Secrets Manager. URLs containing credentials or unrecognized query parameters require a user-supplied secret.
+
+### Service discovery and runtime connectivity
+
+Service discovery is enabled when a conventional host variable or a `host:port` value refers to another compute service. Cloud Map names longer than 63 characters are shortened and given a stable hash; shorter names remain unchanged. Generation fails if two services produce the same discovery name.
+
+- Fargate services use Cloud Map names.
+- When multiple services run on EC2, their containers join a user-defined Docker network named `dodeploy` and resolve each other through network aliases.
+- Connections to App Runner services use the destination's HTTPS service URL. App Runner services that connect to Fargate services, managed datastores, or external databases and brokers receive a VPC connector in the private subnets. If App Runner services call each other in a cycle, one connection uses a required Terraform variable named `dodeploy_apprunner_<service>_host`. Deploy the destination first with a targeted apply, read its service URL, and set that variable to the hostname without a scheme or port.
+
+Connections that cannot be established automatically, such as a Fargate service calling an EC2 service, produce deferred items.
 
 ### TLS and connection options
 
@@ -70,6 +82,8 @@ RDS master usernames must contain 1–16 ASCII letters, digits, or underscores a
 RDS and DocumentDB passwords must be printable ASCII and cannot contain `/`, `"`, or `@`. Length limits are 8–128 characters for PostgreSQL, 8–41 for MySQL, and 8–100 for DocumentDB.
 
 In a new deployment, a single database uses `db_password`, and a single Redis datastore uses `redis_password`. If the deployment starts with multiple databases or caches, each database uses `<name>_admin_password` and each Redis datastore uses `<name>_redis_password`. The output manifest preserves these assignments across regeneration. Every datastore must have a distinct password. See [Deployment metadata and stable passwords](generated-terraform.md#deployment-metadata-and-stable-passwords).
+
+When a Fargate service defines separate database username and password variables, such as `DB_USER` and `DB_PASSWORD` with `DB_HOST`, or `PGUSER` and `PGPASSWORD` with `PGHOST`, DoDeploy sets both to the restricted application user and stores the generated password in Secrets Manager. If the pair is incomplete, ambiguous, or used on EC2 or App Runner, generation emits a deferred item describing the required credentials. Credentials for external databases remain unchanged.
 
 Fargate, EC2, and App Runner applications connect to PostgreSQL and MySQL as `dodeploy_app` (or `dodeploy_app2`, and so on, if the administrator already uses that name). Terraform generates a separate password for each database. To create the user before starting applications:
 

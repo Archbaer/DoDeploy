@@ -374,8 +374,27 @@ services:
     assert!(env("PORT").contains("\"8080\""));
     assert!(block.contains("azurerm_private_endpoint.cache-redis"));
     let pending = todos(&result).join("\n");
-    assert!(pending.contains("\"LEGACY_ENDPOINT\""), "{pending}");
+    assert!(
+        env("LEGACY_ENDPOINT").contains("azurerm_postgresql_flexible_server.db.fqdn"),
+        "{}",
+        env("LEGACY_ENDPOINT")
+    );
+    assert!(env("LEGACY_ENDPOINT").contains(":5432"));
+    assert!(!pending.contains("\"LEGACY_ENDPOINT\""), "{pending}");
     assert!(!pending.contains("\"DB_HOST\""), "{pending}");
+
+    let result = render_compose(
+        r#"
+services:
+  api:
+    image: nginx:1.27
+    environment:
+      LEGACY_ENDPOINT: missing:5432
+"#,
+        Budget::Production,
+    );
+    let pending = todos(&result).join("\n");
+    assert!(pending.contains("\"LEGACY_ENDPOINT\""), "{pending}");
 }
 
 #[test]

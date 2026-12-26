@@ -5,14 +5,16 @@ resource "azurerm_container_app" "api" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   revision_mode                = "Single"
 
+  depends_on = [azurerm_postgresql_flexible_server_database.db, azurerm_redis_cache.cache]
+
   secret {
     name  = "database-url"
-    value = var.api__database_url
+    value = "postgres://dodeploy:${urlencode(var.db_password)}@${azurerm_postgresql_flexible_server.db.fqdn}:5432/shop?sslmode=require"
   }
 
   secret {
     name  = "redis-url"
-    value = var.api__redis_url
+    value = "rediss://:${urlencode(azurerm_redis_cache.cache.primary_access_key)}@${azurerm_redis_cache.cache.hostname}:6380/0"
   }
 
   template {
@@ -62,5 +64,3 @@ resource "azurerm_container_app" "api" {
     }
   }
 }
-# TODO(dodeploy): service "api" secret env "DATABASE_URL" refers to Compose service "db"; supply the deployed connection value
-# TODO(dodeploy): service "api" secret env "REDIS_URL" refers to Compose service "cache"; supply the deployed connection value

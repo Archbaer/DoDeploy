@@ -364,7 +364,17 @@ impl NetworkIR {
                 LoadBalancer::None
             },
             service_discovery: compute.iter().any(|unit| !unit.depends_on.is_empty())
-                || !storage.is_empty(),
+                || !storage.is_empty()
+                || compute.iter().any(|unit| {
+                    unit.env.iter().any(|(key, value)| {
+                        !unit.secrets.contains(key)
+                            && crate::providers::connections::network_reference(key, value)
+                                .is_some_and(|(host, _)| {
+                                    host != unit.name
+                                        && compute.iter().any(|target| target.name == host)
+                                })
+                    })
+                }),
             security_group_rules,
         }
     }

@@ -22,3 +22,9 @@ resource "aws_db_instance" "db" {
   vpc_security_group_ids    = [aws_security_group.service_db.id]
   publicly_accessible       = false
 }
+
+# TODO(dodeploy): create restricted database user dodeploy_app on "db" before starting dependent ECS services; grant only the permissions the application needs.
+resource "random_password" "app_db" {
+  length  = 32
+  special = false
+}

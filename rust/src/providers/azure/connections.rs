@@ -24,12 +24,10 @@ impl ConnectionKind {
 }
 
 pub(super) fn connection_kind(key: &str) -> Option<ConnectionKind> {
-    if key.eq_ignore_ascii_case("DATABASE_DSN") {
-        Some(ConnectionKind::Database)
-    } else if key.eq_ignore_ascii_case("REDIS_DSN") {
-        Some(ConnectionKind::Redis)
-    } else {
-        None
+    match common::alias_family(key) {
+        Some(common::Family::Relational) => Some(ConnectionKind::Database),
+        Some(common::Family::Redis) => Some(ConnectionKind::Redis),
+        _ => None,
     }
 }
 
@@ -188,6 +186,22 @@ pub(super) fn resolve<'a>(
             ConnectionKind::Redis => common::Family::Redis,
         },
     )?;
+    let family = match kind {
+        ConnectionKind::Database => common::Family::Relational,
+        ConnectionKind::Redis => common::Family::Redis,
+    };
+    if let Some(datastore) = common::prefixed_alias_target(ir, unit, key, family)? {
+        if file_target.is_some_and(|d| d.name != datastore.name) {
+            return Err(
+                "the secret filename and the variable prefix identify different datastores"
+                    .to_string(),
+            );
+        }
+        return Ok(ResolvedConnection {
+            datastore,
+            redis_index: None,
+        });
+    }
     let mut hosts = Vec::new();
     for (name, value) in &unit.env {
         if host_keys(kind)
@@ -351,6 +365,15 @@ pub(super) fn direct_connection(ir: &ProjectIR, unit: &ComputeUnit, key: &str) -
         return true;
     }
     value.trim().is_empty() && ir.datastores.iter().any(|d| kind.accepts(d.engine))
+}
+
+/// Rewrite a credential-free internal service URL while retaining secret storage.
+pub(super) fn service_secret(ir: &ProjectIR, unit: &ComputeUnit, key: &str) -> Option<String> {
+    let target = common::internal_service_url(ir, unit, key)?;
+    service_rewrite_target(ir, unit, &target.name)?;
+    let original = &unit.env[key];
+    let rewritten = rewrite_urls(ir, unit, original);
+    (rewritten != quote(original)).then_some(rewritten)
 }
 
 pub(super) fn synthesize(
@@ -545,7 +568,57 @@ pub(super) fn env_value(ir: &ProjectIR, unit: &ComputeUnit, key: &str, value: &s
             return quote(&port.to_string());
         }
     }
+    if !common::is_non_network_key(key)
+        && !value.contains("://")
+        && let Some(addresses) = rewrite_address_list(ir, unit, value)
+    {
+        return addresses;
+    }
     rewrite_env_value(ir, unit, value)
+}
+
+fn rewrite_address_list(ir: &ProjectIR, unit: &ComputeUnit, value: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut changed = false;
+    let mut start = 0;
+    for (index, ch) in value
+        .char_indices()
+        .chain(std::iter::once((value.len(), ',')))
+    {
+        if index != value.len() && ch != ',' && ch != ';' {
+            continue;
+        }
+        let part = &value[start..index];
+        let trimmed = part.trim();
+        let target = common::bare_host_port(trimmed)
+            .filter(|(host, _)| *host != unit.name)
+            .and_then(|(host, _)| endpoint(ir, host));
+        if let Some(target) = target {
+            let leading = &part[..part.len() - part.trim_start().len()];
+            let trailing = &part[part.trim_end().len()..];
+            parts.push(TemplatePart::Literal(leading.to_string()));
+            match target {
+                Endpoint::Datastore(d) => {
+                    let (expr, _) = datastore_endpoint(d).expect("supported datastore");
+                    parts.push(TemplatePart::Expr(expr));
+                }
+                Endpoint::Service(c) => parts.extend(service_host_parts(c)),
+            }
+            parts.push(TemplatePart::Literal(format!(
+                ":{}{}",
+                endpoint_port(&target),
+                trailing
+            )));
+            changed = true;
+        } else {
+            parts.push(TemplatePart::Literal(part.to_string()));
+        }
+        if index < value.len() {
+            parts.push(TemplatePart::Literal(ch.to_string()));
+        }
+        start = index + ch.len_utf8();
+    }
+    changed.then(|| template_string(&parts))
 }
 
 fn port_matches(parsed: &crate::topology::ParsedUrl<'_>, target: &ComputeUnit) -> bool {
@@ -784,17 +857,82 @@ pub(super) fn connection_issues(ir: &ProjectIR) -> Vec<Pending> {
                     pending(&mut items, "compute.tf", message);
                 }
             }
-            {
-                // Inspect the original value for bare hostnames and host:port pairs.
-                for token in bare_tokens(value) {
-                    if let Some(name) = known_name(ir, unit, token) {
+        }
+
+        for (key, value) in &unit.env {
+            use crate::providers::references::{self, Rendered};
+
+            if crate::topology::secret_file_base(key, value).is_some() {
+                continue;
+            }
+            let binding = bindings.iter().find(|binding| binding.env_name == *key);
+            let secret = unit.secrets.contains(key) || binding.is_some();
+            let rendered = if secret {
+                match binding {
+                    Some(binding) if binding.variable.is_none() => {
+                        references::hcl_text(&binding.value)
+                            .map(Rendered::Text)
+                            .unwrap_or(Rendered::Generated)
+                    }
+                    _ => Rendered::Manual,
+                }
+            } else {
+                references::hcl_text(&env_value(ir, unit, key, value))
+                    .map(Rendered::Text)
+                    .unwrap_or(Rendered::Generated)
+            };
+
+            let prefixes = [
+                format!("service {service} env {}:", quote(key)),
+                format!("service {service} secret env {} ", quote(key)),
+            ];
+            let existing: Vec<String> = items
+                .iter()
+                .filter(|item| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| item.message.starts_with(prefix))
+                })
+                .map(|item| item.message.clone())
+                .collect();
+            for message in references::issues(ir, unit, key, value, secret, &rendered) {
+                let duplicate = existing.iter().any(|old| {
+                    if message.contains("loopback address") {
+                        return secret && matches!(rendered, Rendered::Manual);
+                    }
+                    if let Some(name) = ir
+                        .compute
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .chain(ir.datastores.iter().map(|d| d.name.as_str()))
+                        .find(|name| message.contains(&format!("Compose service {}", quote(name))))
+                    {
+                        old.contains(&format!("service {}", quote(name)))
+                            || (secret && matches!(rendered, Rendered::Manual))
+                    } else {
+                        secret && matches!(rendered, Rendered::Manual)
+                    }
+                });
+                if !duplicate {
+                    pending(&mut items, "compute.tf", message);
+                }
+            }
+
+            if !secret && !common::is_non_network_key(key) && !value.contains("://") {
+                for part in value.split([',', ';']) {
+                    if let Some((host, port)) = common::bare_host_port(part)
+                        && let Some(target) = service_rewrite_target(ir, unit, host)
+                        && ingress_target_port(target) != Some(port)
+                    {
                         pending(
                             &mut items,
                             "compute.tf",
                             format!(
-                                "service {service} env {}: retains a reference to Compose service {}; configure the deployed endpoint manually",
+                                "service {service} env {}: address uses port {}, but service {} exposes ingress port {}; verify the connection",
                                 quote(key),
-                                quote(name)
+                                port,
+                                quote(host),
+                                ingress_target_port(target).unwrap_or_default()
                             ),
                         );
                     }
@@ -814,35 +952,4 @@ fn known_name<'a>(ir: &'a ProjectIR, unit: &ComputeUnit, host: &str) -> Option<&
         .map(|d| d.name.as_str())
         .chain(ir.compute.iter().map(|c| c.name.as_str()))
         .find(|name| *name == host)
-}
-
-fn bare_tokens(value: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut offset = 0;
-    let mut segments = Vec::new();
-    while offset < value.len() {
-        if let Some((start, end)) = find_url_span(&value[offset..]) {
-            segments.push(&value[offset..offset + start]);
-            offset += end;
-        } else {
-            segments.push(&value[offset..]);
-            break;
-        }
-    }
-    for segment in segments {
-        for token in segment.split(|c: char| {
-            c.is_whitespace() || matches!(c, ',' | ';' | '|' | '"' | '\'' | '[' | ']' | '(' | ')')
-        }) {
-            if token.is_empty() {
-                continue;
-            }
-            tokens.push(token);
-            if let Some((host, port)) = token.rsplit_once(':')
-                && port.parse::<u16>().is_ok()
-            {
-                tokens.push(host);
-            }
-        }
-    }
-    tokens
 }

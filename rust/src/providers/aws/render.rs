@@ -35,7 +35,7 @@ pub(super) fn render_sections(sections: Vec<(String, Result<String, String>)>) -
 
 pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
     let mut diagnostics = Vec::new();
-    let dup_error = duplicate_label_message(ir);
+    let dup_error = duplicate_label_message(ir).or_else(|| discovery_collision_error(ir));
     if let Some(message) = &dup_error {
         diagnostics.push(Diagnostic {
             stage: DiagnosticStage::Render,

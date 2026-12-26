@@ -44,7 +44,7 @@ resource "aws_secretsmanager_secret" "secret_api_database_url" {
 
 resource "aws_secretsmanager_secret_version" "secret_api_database_url" {
   secret_id     = aws_secretsmanager_secret.secret_api_database_url.id
-  secret_string = var.api_DATABASE_URL
+  secret_string = "postgres://dodeploy_app:${urlencode(random_password.app_db.result)}@${aws_db_instance.db.address}:5432/shop?sslmode=require"
 }
 
 resource "aws_secretsmanager_secret" "secret_api_redis_url" {
@@ -53,7 +53,7 @@ resource "aws_secretsmanager_secret" "secret_api_redis_url" {
 
 resource "aws_secretsmanager_secret_version" "secret_api_redis_url" {
   secret_id     = aws_secretsmanager_secret.secret_api_redis_url.id
-  secret_string = var.api_REDIS_URL
+  secret_string = "rediss://:${urlencode(var.redis_password)}@${aws_elasticache_replication_group.cache.primary_endpoint_address}:6379/0"
 }
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-api"

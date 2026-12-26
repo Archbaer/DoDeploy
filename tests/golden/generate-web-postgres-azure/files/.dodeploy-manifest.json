@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "files": {
-    "compute.tf": "67b32c01e535c5406b3255079081fa017982832496e9a04eedf0dce5ba34de1e",
+    "compute.tf": "c0442d4f74f579f2b084388467f5e783d8e90f7d899e063aa1a8d3d65b1e7b44",
     "data.tf": "9bb8a6e087df74eba08692d97a9f45cef4f34c861f6fac9884582aa4485c7518",
     "network.tf": "c0cae7fb63d8f91f6a7400fae50c8a2859a2dd7ad48de4b6c63944701bf8daa4",
     "outputs.tf": "4b63843001f786ae07e6fe1513c9a34f3344417c710e5d43d12aeb1ce8c35dba",
     "providers.tf": "6eec4505c0081cd1e7a67ae15066fa8b7d5514a9e5ab1c3e53a2daae55ed8b4b",
-    "variables.tf": "9017cde4b9add2088e27c8fb7f804ebf894354083b796568b13d2a8692e29130"
+    "variables.tf": "7b6609a7201466769ab9dc790ba47a2554e9a06ccdcc324207d8b0deb0051ae5"
   },
   "provider": "azure",
   "budget": "balanced",

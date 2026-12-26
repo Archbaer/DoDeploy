@@ -164,6 +164,7 @@ __ALARM__
         ));
     }
     out.push_str(&egress_variable(ir));
+    out.push_str(&apprunner_host_variables(ir));
     out.push_str(&additional_password_variables(ir));
     let mut emitted = Vec::new();
     for spec in secret_specs(ir) {
@@ -570,17 +571,17 @@ pub(super) fn ingress_rules(ir: &ProjectIR) -> Vec<(String, String, u16)> {
 }
 
 pub(super) fn discovery_section(ir: &ProjectIR) -> String {
-    if !ir.network.service_discovery {
+    if !discovery_enabled(ir) {
         return String::new();
     }
     let services = ir
         .compute
         .iter()
         .map(|unit| {
-            let label = discovery_service_name(&unit.name);
+            let label = tf_name(&unit.name);
             format!(
                 "resource \"aws_service_discovery_service\" \"{label}\" {{\n  name         = {}\n  dns_config {{\n    namespace_id = aws_service_discovery_private_dns_namespace.main.id\n    routing_policy = \"MULTIVALUE\"\n    dns_records {{\n      ttl = 10\n      type = \"A\"\n    }}\n  }}\n  health_check_custom_config {{\n    failure_threshold = 1\n  }}\n}}",
-                quote(&label)
+                quote(&discovery_service_name(&unit.name))
             )
         })
         .collect::<Vec<_>>()

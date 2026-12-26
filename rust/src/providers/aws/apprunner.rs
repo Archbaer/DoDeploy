@@ -17,13 +17,7 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
         .map(|&unit_idx| {
             let unit = &ir.compute[unit_idx];
             let label = tf_name(&unit.name);
-            let port = unit
-                .ports
-                .iter()
-                .find(|port| port.public && port.protocol == Protocol::Tcp)
-                .or_else(|| unit.ports.first())
-                .map(|port| port.container)
-                .unwrap_or(8080);
+            let port = apprunner_port(unit);
             let repo_type = if unit
                 .image
                 .as_deref()
@@ -111,26 +105,45 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                 ));
             }
             out.push_str("\n      }\n    }\n  }\n");
+            let mut dependencies = Vec::new();
+            if apprunner_needs_vpc(ir, unit) {
+                if ingress_rules(ir)
+                    .iter()
+                    .any(|(from, _, _)| from == &format!("service_{label}"))
+                {
+                    dependencies.push("aws_security_group_rule.ingress".to_string());
+                }
+                for datastore in &ir.datastores {
+                    if referenced_connections(ir, unit)
+                        .iter()
+                        .any(|(name, _)| name == &datastore.name)
+                    {
+                        unique_push(&mut dependencies, &datastore_resource(datastore));
+                    }
+                }
+                out.push_str(&format!(
+                    "  network_configuration {{\n    egress_configuration {{\n      egress_type       = \"VPC\"\n      vpc_connector_arn = aws_apprunner_vpc_connector.{label}.arn\n    }}\n  }}\n"
+                ));
+            }
             if ir.meta.budget == Budget::Production {
                 out.push_str(
                     "  auto_scaling_configuration_arn = aws_apprunner_auto_scaling_configuration_version.main.arn\n",
                 );
             }
             if !own.is_empty() {
-                let mut dependencies = vec![format!(
+                dependencies.push(format!(
                     "aws_iam_role_policy.apprunner_secrets_{label}"
-                )];
+                ));
                 dependencies.extend(own.iter().map(|spec| {
                     format!("aws_secretsmanager_secret_version.{}", spec.label)
                 }));
                 out.push_str(&format!(
-                    "  instance_configuration {{\n    instance_role_arn = aws_iam_role.apprunner_secrets_{label}.arn\n  }}\n  depends_on = [{}]\n",
-                    dependencies.join(", ")
+                    "  instance_configuration {{\n    instance_role_arn = aws_iam_role.apprunner_secrets_{label}.arn\n  }}\n"
                 ));
                 let resources = own
                     .iter()
                     .map(|spec| {
-                        format!("          aws_secretsmanager_secret.{}.arn", spec.label)
+                        format!("        aws_secretsmanager_secret.{}.arn", spec.label)
                     })
                     .collect::<Vec<_>>()
                     .join(",\n");
@@ -166,6 +179,9 @@ resource "aws_iam_role_policy" "apprunner_secrets_{label}" {{
                     role = scoped_name(ir, &format!("apprunner-secrets-{label}"), 64),
                     policy = scoped_name(ir, &format!("apprunner-secrets-{label}"), 128),
                 ));
+            }
+            if !dependencies.is_empty() {
+                out.push_str(&format!("  depends_on = [{}]\n", dependencies.join(", ")));
             }
             out.push('}');
             out
@@ -204,6 +220,16 @@ resource "aws_iam_role_policy" "apprunner_secrets_{label}" {{
         ));
     }
     out.push_str(&secret_roles);
+    for &index in &units {
+        let unit = &ir.compute[index];
+        if apprunner_needs_vpc(ir, unit) {
+            let label = tf_name(&unit.name);
+            out.push_str(&format!(
+                "resource \"aws_apprunner_vpc_connector\" \"{label}\" {{\n  vpc_connector_name = {}\n  subnets            = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n  security_groups    = [aws_security_group.service_{label}.id]\n  depends_on         = [aws_route_table_association.private_a, aws_route_table_association.private_b]\n}}\n\n",
+                scoped_name(ir, &format!("{label}-vpc"), 32)
+            ));
+        }
+    }
     out.push_str(&services);
     out
 }

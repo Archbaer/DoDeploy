@@ -30,8 +30,10 @@ mod egress;
 mod fargate;
 mod outputs;
 mod render;
+mod runtime_connections;
 mod shared_sections;
 mod sizing;
+mod split_credentials;
 
 use apprunner::*;
 use connections::*;
@@ -44,8 +46,10 @@ use egress::*;
 use fargate::*;
 use outputs::*;
 use render::*;
+use runtime_connections::*;
 use shared_sections::*;
 use sizing::*;
+use split_credentials::*;
 
 pub fn recommendations(ir: &ProjectIR) -> Vec<Recommendation> {
     recommendations_impl(ir)

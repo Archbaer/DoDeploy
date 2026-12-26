@@ -57,13 +57,3 @@ variable "alarm_email" {
   description = "Optional email address for CloudWatch alarm notifications"
 }
 
-variable "api_DATABASE_URL" {
-  type        = string
-  sensitive   = true
-  description = "Sensitive value for secret DATABASE_URL (set via TF_VAR_api_DATABASE_URL or a secrets backend)"
-}
-variable "api_REDIS_URL" {
-  type        = string
-  sensitive   = true
-  description = "Sensitive value for secret REDIS_URL (set via TF_VAR_api_REDIS_URL or a secrets backend)"
-}

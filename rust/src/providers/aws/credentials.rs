@@ -49,10 +49,10 @@ pub(super) fn uses_application_credentials(ir: &ProjectIR, datastore: &Datastore
         let unit = &ir.compute[index];
         aws_secret_keys(ir, unit).into_iter().any(|key| {
             (fargate.contains(&index) || injectable_runtime_secret(unit, key))
-                && matches!(
+                && (matches!(
                     resolve_connection(ir, unit, key),
                     Some(Ok(resolved)) if resolved.datastore.name == datastore.name
-                )
+                ) || split_password(ir, unit, key).is_some_and(|d| d.name == datastore.name))
         })
     })
 }

@@ -43,7 +43,7 @@ resource "aws_secretsmanager_secret" "secret_api_database_url" {
 
 resource "aws_secretsmanager_secret_version" "secret_api_database_url" {
   secret_id     = aws_secretsmanager_secret.secret_api_database_url.id
-  secret_string = var.api_DATABASE_URL
+  secret_string = "postgres://dodeploy_app:${urlencode(random_password.app_db.result)}@${aws_db_instance.db.address}:5432/app?sslmode=require"
 }
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-api"

@@ -444,3 +444,267 @@ pub(crate) fn file_connection_target<'a>(
     }
     Err("the secret filename does not identify a managed datastore".to_string())
 }
+
+/// Parse a bare `host:port` value, excluding URLs and unbracketed IPv6 addresses.
+pub(crate) fn bare_host_port(value: &str) -> Option<(&str, u16)> {
+    let value = value.trim();
+    if value.contains("://") {
+        return None;
+    }
+    let (host, port) = value.rsplit_once(':')?;
+    if host.is_empty()
+        || host.contains(':')
+        || port.is_empty()
+        || !port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let port = port.parse::<u16>().ok().filter(|p| *p > 0)?;
+    Some((host, port))
+}
+
+/// Extract a host from a conventional host variable or a bare host:port value.
+pub(crate) fn network_reference<'a>(key: &str, value: &'a str) -> Option<(&'a str, Option<u16>)> {
+    if let Some((host, port)) = bare_host_port(value) {
+        return Some((host, Some(port)));
+    }
+    if host_prefix(key).is_some() && !value.contains("://") {
+        return Some((value.trim(), None));
+    }
+    None
+}
+
+pub(crate) fn is_loopback(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let lower = lower
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(&lower);
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "::1"
+        || lower
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Variables whose values describe identities or labels rather than network endpoints.
+pub(crate) fn is_non_network_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "PGUSER" | "PGDATABASE" | "USER" | "USERNAME" | "NAME" | "DATABASE"
+    ) {
+        return true;
+    }
+    [
+        "_USER",
+        "_USERNAME",
+        "_NAME",
+        "_DATABASE",
+        "_DB",
+        "_SCHEMA",
+        "_PASSWORD",
+        "_LABEL",
+        "_TITLE",
+        "_DESCRIPTION",
+        "_QUEUE",
+        "_TOPIC",
+        "_BUCKET",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
+}
+
+/// Conventional names for automatically synthesized database and Redis connections.
+pub(crate) fn alias_family(key: &str) -> Option<Family> {
+    let upper = key.to_ascii_uppercase();
+    if upper == "DATABASE_DSN" || upper == "DB_DSN" {
+        return Some(Family::Relational);
+    }
+    if upper == "REDIS_DSN" {
+        return Some(Family::Redis);
+    }
+    for (suffix, family) in [
+        ("DATABASE_URL", Family::Relational),
+        ("DATABASE_URI", Family::Relational),
+        ("REDIS_URL", Family::Redis),
+        ("REDIS_URI", Family::Redis),
+    ] {
+        if upper == suffix
+            || upper
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.ends_with('_') && prefix.len() > 1)
+        {
+            return Some(family);
+        }
+    }
+    if matches!(upper.as_str(), "DB_URL" | "DB_URI") {
+        return Some(Family::Relational);
+    }
+    None
+}
+
+/// Resolve a prefixed connection variable that has no URL, when its own prefix
+/// or a matching host variable identifies the intended datastore.
+pub(crate) fn prefixed_alias_target<'a>(
+    ir: &'a ProjectIR,
+    unit: &ComputeUnit,
+    key: &str,
+    family: Family,
+) -> Result<Option<&'a Datastore>, String> {
+    let name = effective_secret_name(unit, key);
+    let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "DATABASE_DSN" | "REDIS_DSN") {
+        return Ok(None);
+    }
+    let Some(prefix) = connection_prefix(name) else {
+        return Ok(None);
+    };
+    let prefix_upper = prefix.to_ascii_uppercase();
+    let qualifier = ["_DATABASE", "_REDIS"]
+        .iter()
+        .find_map(|suffix| prefix_upper.strip_suffix(suffix))
+        .unwrap_or("");
+
+    let mut hosts = Vec::new();
+    for (other, value) in &unit.env {
+        if let Some(host) = host_prefix(other) {
+            let host = host.to_ascii_uppercase();
+            if host == prefix_upper && !matches!(host.as_str(), "DATABASE" | "REDIS") {
+                if unit.secrets.contains(other) {
+                    return Err(
+                        "the corresponding host variable is secret and cannot identify the datastore"
+                            .to_string(),
+                    );
+                }
+                hosts.push(value.trim());
+            }
+        }
+    }
+    hosts.sort_unstable();
+    hosts.dedup();
+
+    let compatible = |d: &&Datastore| {
+        engine_family(d.engine) == family
+            && (family != Family::Relational
+                || matches!(d.engine, DatastoreEngine::Postgres | DatastoreEngine::Mysql))
+    };
+    match hosts.as_slice() {
+        [host] => {
+            return ir
+                .datastores
+                .iter()
+                .filter(compatible)
+                .find(|d| d.name == *host)
+                .map(Some)
+                .ok_or_else(|| {
+                    "the corresponding host variable does not identify a compatible managed datastore"
+                        .to_string()
+                });
+        }
+        [] => {}
+        _ => {
+            return Err(
+                "the service defines multiple host variables for this connection".to_string(),
+            );
+        }
+    }
+
+    if qualifier.is_empty() {
+        return Ok(None);
+    }
+    if qualifier
+        .split('_')
+        .any(|part| matches!(part, "EXTERNAL" | "REMOTE" | "THIRDPARTY" | "LEGACY"))
+    {
+        return Err("the variable name identifies an external or legacy connection".to_string());
+    }
+    if is_generic_qualifier(qualifier) {
+        return Ok(None);
+    }
+    let q = normalized_name(qualifier);
+    let matches: Vec<&Datastore> = ir
+        .datastores
+        .iter()
+        .filter(compatible)
+        .filter(|d| {
+            let name = normalized_name(&d.name);
+            name == q
+                || name == format!("{q}db")
+                || name == format!("{q}_db")
+                || name == format!("{q}_database")
+                || name == format!("{q}_redis")
+        })
+        .collect();
+    match matches.as_slice() {
+        [d] => Ok(Some(*d)),
+        [] => Ok(None),
+        _ => Err("the variable prefix identifies multiple managed datastores".to_string()),
+    }
+}
+
+fn is_generic_qualifier(qualifier: &str) -> bool {
+    matches!(
+        qualifier,
+        "APP" | "PRIMARY" | "MAIN" | "DEFAULT" | "SPRING" | "APPLICATION"
+    )
+}
+
+/// A credential-free HTTP or WebSocket URL whose host is another compute service.
+pub(crate) fn internal_service_url<'a>(
+    ir: &'a ProjectIR,
+    unit: &ComputeUnit,
+    key: &str,
+) -> Option<&'a ComputeUnit> {
+    if is_file_secret(unit, key) {
+        return None;
+    }
+    let value = unit.env.get(key)?;
+    if value != value.trim() {
+        return None;
+    }
+    let url = single_url(value)?;
+    if !matches!(
+        url.scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ws" | "wss"
+    ) {
+        return None;
+    }
+    let rest = &value[url.scheme.len() + 3..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || value.contains('\\') {
+        return None;
+    }
+    // Query parameters and fragments may carry credentials. Leave those manual
+    // unless every parameter is a recognized non-sensitive value.
+    if let Some((_, query)) = value.split_once(['?', '#']) {
+        if value.contains('#') {
+            return None;
+        }
+        for parameter in query.split('&').filter(|p| !p.is_empty()) {
+            let name = decode_parameter(parameter.split('=').next().unwrap_or(""));
+            if !matches!(
+                name.as_str(),
+                "version" | "format" | "lang" | "locale" | "v"
+            ) {
+                return None;
+            }
+        }
+    }
+    let upper = key.to_ascii_uppercase();
+    if [
+        "PASS", "SECRET", "TOKEN", "KEY", "CRED", "PWD", "AUTH", "WEBHOOK", "PRIVATE",
+    ]
+    .iter()
+    .any(|part| upper.contains(part))
+    {
+        return None;
+    }
+    if url.host == unit.name {
+        return None;
+    }
+    ir.compute
+        .iter()
+        .find(|target| target.name == url.host && target.kind != crate::ir::ComputeKind::Stateful)
+}

@@ -101,14 +101,20 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
                                 ));
                             }
                             if options.custom_ca_path && options.verifies_certificate {
+                                let source = if runtime {
+                                    "the cloud provider".to_string()
+                                } else {
+                                    quote(&crate::providers::connection_options::ca_env_name(unit))
+                                };
                                 notes.defer_compute(format!(
                                     "{}: {} uses a custom CA certificate path; place the provider CA certificate from {} at that path in the container",
                                     quote(&unit.name),
                                     quote(name),
-                                    quote(&crate::providers::connection_options::ca_env_name(unit))
+                                    source
                                 ));
                             } else if options.verifies_certificate
-                                && resolved.datastore.engine != DatastoreEngine::Postgres
+                                && (runtime
+                                    || resolved.datastore.engine != DatastoreEngine::Postgres)
                             {
                                 notes.defer_compute(format!(
                                     "{}: {} verifies the database certificate; configure the client to use the CA certificate at {}",
@@ -135,6 +141,10 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
                     ));
                 }
             }
+        }
+
+        for warning in split_credential_warnings(ir, unit) {
+            notes.defer_compute(warning);
         }
 
         if production {

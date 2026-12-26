@@ -400,6 +400,11 @@ pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
         .iter()
         .map(|name| name.to_string())
         .collect();
+    let apprunner_variables: Vec<String> = cyclic_apprunner_targets(ir)
+        .into_iter()
+        .map(apprunner_host_variable)
+        .collect();
+    reserved.extend(apprunner_variables.iter().cloned());
     for datastore in &ir.datastores {
         reserved.push(admin_password_var(ir, datastore));
     }
@@ -431,7 +436,8 @@ pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
                     .datastores
                     .iter()
                     .any(|datastore| admin_password_var(ir, datastore) == base)
-                    || fixed_variables().contains(&base.as_str());
+                    || fixed_variables().contains(&base.as_str())
+                    || apprunner_variables.contains(&base);
                 let mut name = base.clone();
                 if used_vars.contains(&name) || datastore_collision {
                     let mut suffix = 2;
@@ -457,6 +463,42 @@ fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
     let unit = &ir.compute[unit_idx];
     let env_name = effective_secret_name(unit, key).to_string();
     let label = secret_resource_label(&unit.name, &env_name);
+    if let Some((Some(username), _)) = split_credentials(ir, unit, key) {
+        return SecretSpec {
+            unit_idx,
+            key: key.to_string(),
+            value_expr: quote(&username),
+            env_name,
+            label,
+            var_name: None,
+        };
+    }
+    if let Some(datastore) = split_password(ir, unit, key) {
+        return SecretSpec {
+            unit_idx,
+            key: key.to_string(),
+            value_expr: application_password(datastore),
+            env_name,
+            label,
+            var_name: None,
+        };
+    }
+    if let Some(target) = common::internal_service_url(ir, unit, key) {
+        let original = &unit.env[key];
+        let translated = translate_env(ir, unit, key, original);
+        if translated != EnvValue::literal(original)
+            && !matches!(compute_address(ir, unit, target), ComputeAddress::Manual(_))
+        {
+            return SecretSpec {
+                unit_idx,
+                key: key.to_string(),
+                value_expr: translated.hcl(),
+                env_name,
+                label,
+                var_name: None,
+            };
+        }
+    }
     if let Some(Ok(resolved)) = resolve_connection(ir, unit, key) {
         let options = resolved_options(unit, key, resolved.datastore).unwrap_or_default();
         let original = if is_file_secret(unit, key) {
@@ -648,7 +690,7 @@ pub(super) fn ecs_service_section(ir: &ProjectIR) -> String {
                     port.container
                 ));
             }
-            let registry = if ir.network.service_discovery {
+            let registry = if discovery_enabled(ir) {
                 format!(
                     "\n  service_registries {{\n    registry_arn = aws_service_discovery_service.{label}.arn\n  }}"
                 )

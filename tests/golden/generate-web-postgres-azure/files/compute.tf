@@ -5,9 +5,11 @@ resource "azurerm_container_app" "api" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   revision_mode                = "Single"
 
+  depends_on = [azurerm_postgresql_flexible_server_database.db]
+
   secret {
     name  = "database-url"
-    value = var.api__database_url
+    value = "postgres://dodeploy:${urlencode(var.db_password)}@${azurerm_postgresql_flexible_server.db.fqdn}:5432/app?sslmode=require"
   }
 
   template {
@@ -37,4 +39,3 @@ resource "azurerm_container_app" "api" {
     }
   }
 }
-# TODO(dodeploy): service "api" secret env "DATABASE_URL" refers to Compose service "db"; supply the deployed connection value

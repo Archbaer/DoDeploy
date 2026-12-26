@@ -3,6 +3,15 @@ output "alb_dns_name" {
   value = aws_lb.main.dns_name
 }
 
+output "db_db_application_username" {
+  value = "dodeploy_app"
+}
+
+output "db_db_application_password" {
+  value     = random_password.app_db.result
+  sensitive = true
+}
+
 output "db_db_address" {
   value = aws_db_instance.db.address
 }

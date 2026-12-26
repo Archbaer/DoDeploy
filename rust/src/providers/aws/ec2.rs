@@ -135,6 +135,12 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
             let command_start = line.len();
             line.push_str("docker run -d --restart unless-stopped --name ");
             line.push_str(&name);
+            if uses_ec2_network(ir) {
+                line.push_str(&format!(
+                    " --network dodeploy --network-alias {}",
+                    shell_quote(&ec2_address(unit))
+                ));
+            }
             line.push_str(&entrypoint);
             line.push(' ');
             line.push_str(&ports);
@@ -321,6 +327,11 @@ systemctl enable --now docker
 "#,
     );
     out.push_str(&login);
+    if uses_ec2_network(ir) {
+        out.push_str(
+            "docker network inspect dodeploy >/dev/null 2>&1 || docker network create --driver bridge dodeploy || exit 1\n",
+        );
+    }
     out.push_str(&runs);
     out.push_str(
         r#"

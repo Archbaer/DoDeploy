@@ -392,6 +392,7 @@ impl<'a> Plan<'a> {
         for unit in ir.compute.iter().filter(|u| rendered(u)) {
             plan.units.insert(unit.name.clone(), UnitPlan::default());
             plan.plan_unit(unit);
+            plan.reference_diagnostics(unit);
         }
         plan.finish_mounts();
         plan
@@ -1336,33 +1337,109 @@ impl<'a> Plan<'a> {
             }
         }
 
-        let rewritten = self.rewrite(unit, key, value);
-        let known = self
-            .ir
-            .compute
-            .iter()
-            .map(|u| u.name.as_str())
-            .chain(self.ir.datastores.iter().map(|d| d.name.as_str()));
-        for name in known {
-            if name == unit.name {
-                continue;
+        if !common::is_non_network_key(key) && !value.contains("://") {
+            let mut out = Template::default();
+            let mut changed = false;
+            let mut start = 0;
+            for (index, ch) in value
+                .char_indices()
+                .chain(std::iter::once((value.len(), ',')))
+            {
+                if index != value.len() && ch != ',' && ch != ';' {
+                    continue;
+                }
+                let part = &value[start..index];
+                let trimmed = part.trim();
+                let mut replaced = false;
+                if let Some((name, port)) = common::bare_host_port(trimmed)
+                    && name != unit.name
+                    && (self.datastore(name).is_some() || self.service(name).is_some())
+                {
+                    if let Some(target) = self.service(name)
+                        && target.kind == ComputeKind::Web
+                        && port != served_port(target)
+                    {
+                        self.unit_defer(
+                            unit,
+                            key,
+                            "the host refers to a different port than the Cloud Run container port",
+                        );
+                    }
+                    if let Some((endpoint, target_port)) = self.endpoint_for_host(unit, key, name) {
+                        let leading = &part[..part.len() - part.trim_start().len()];
+                        let trailing = &part[part.trim_end().len()..];
+                        out.lit(leading);
+                        self.append(&mut out, endpoint);
+                        out.lit(":");
+                        self.append(&mut out, target_port);
+                        out.lit(trailing);
+                        replaced = true;
+                        changed = true;
+                    }
+                }
+                if !replaced {
+                    out.lit(part);
+                }
+                if index < value.len() {
+                    out.lit(&ch.to_string());
+                }
+                start = index + ch.len_utf8();
             }
-            let bare = value.trim() == name;
-            let host_port = value.split(',').any(|part| {
-                part.trim()
-                    .rsplit_once(':')
-                    .is_some_and(|(h, p)| h == name && p.parse::<u16>().is_ok())
-            });
-            if bare || host_port {
-                self.warn(format!(
-                    "service {} variable {}: value still refers to Compose service {}; verify the deployed endpoint",
-                    comment(&unit.name),
-                    comment(key),
-                    comment(name)
-                ));
+            if changed {
+                return out;
             }
         }
-        rewritten
+
+        self.rewrite(unit, key, value)
+    }
+
+    fn reference_diagnostics(&mut self, unit: &ComputeUnit) {
+        use crate::providers::references::{self, Rendered};
+
+        for (key, value) in &unit.env {
+            if common::is_file_secret(unit, key) {
+                continue;
+            }
+            let Some(binding) = self.units[&unit.name].env.get(key) else {
+                continue;
+            };
+            let (secret, rendered) = match binding {
+                Binding::Plain(template) => {
+                    let mut text = String::new();
+                    for (expr, part) in &template.parts {
+                        if *expr {
+                            text.push('\0');
+                        } else {
+                            text.push_str(part);
+                        }
+                    }
+                    (false, Rendered::Text(text))
+                }
+                Binding::Secret(index) => {
+                    let secret = &self.secrets[*index];
+                    let rendered = if secret.variable.is_some() {
+                        Rendered::Manual
+                    } else {
+                        references::hcl_text(&secret.value)
+                            .map(Rendered::Text)
+                            .unwrap_or(Rendered::Generated)
+                    };
+                    (true, rendered)
+                }
+            };
+            let prefix = format!("service {} variable {}:", comment(&unit.name), comment(key));
+            let already_deferred = self.deferred.iter().any(|line| line.contains(&prefix));
+            for message in references::issues(self.ir, unit, key, value, secret, &rendered) {
+                // Preserve the more specific diagnostic already emitted for this variable.
+                if already_deferred && !message.contains("loopback address") {
+                    continue;
+                }
+                if already_deferred && matches!(rendered, Rendered::Manual) {
+                    continue;
+                }
+                self.defer(message);
+            }
+        }
     }
 
     fn plan_unit(&mut self, unit: &ComputeUnit) {

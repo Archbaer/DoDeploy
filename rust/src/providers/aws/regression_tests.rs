@@ -334,7 +334,8 @@ services:
       API_PORT: "8080"
       DB_HOST: db
       DB_PORT: "15432"
-      LEGACY: api_v2
+      LEGACY_HOST: API_V2
+      DB_USER: api_v2
   api_v2:
     image: nginx
     ports:
@@ -369,7 +370,8 @@ services:
     assert!(discovery.contains("\"api-v2\""));
     assert!(result.files["network.tf"].contains("\"service_gateway|service_db|5432\""));
     assert!(result.files["network.tf"].contains("\"service_gateway|service_api-v2|3000\""));
-    assert!(has_warning(&result, "\"LEGACY\" still refers to"));
+    assert!(has_warning(&result, "\"LEGACY_HOST\" still refers to"));
+    assert!(!has_warning(&result, "\"DB_USER\" still refers to"));
     assert!(!has_warning(&result, "\"UPSTREAMS\" still refers to"));
 }
 

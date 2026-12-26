@@ -176,7 +176,7 @@ resource "aws_iam_instance_profile" "ec2_secrets" {{
     };
     let resources = specs
         .iter()
-        .map(|spec| format!("          aws_secretsmanager_secret.{}.arn", spec.label))
+        .map(|spec| format!("        aws_secretsmanager_secret.{}.arn", spec.label))
         .collect::<Vec<_>>()
         .join(",\n");
     out.push_str(&format!(

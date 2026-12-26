@@ -1140,7 +1140,9 @@ fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
             continue;
         }
         let secret_name = unique_secret_name(&key, &mut used_secret_names);
-        let (value, variable) = if connections::direct_connection(ir, unit, &key) {
+        let (value, variable) = if let Some(value) = connections::service_secret(ir, unit, &key) {
+            (value, None)
+        } else if connections::direct_connection(ir, unit, &key) {
             synthesized_secret(ir, unit, &key, &key, &mut used_vars)
         } else {
             let variable = unique_var_name(&secret_var_base(&unit.name, &key), &mut used_vars);

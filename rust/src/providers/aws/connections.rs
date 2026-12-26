@@ -14,12 +14,10 @@ pub(super) enum ConnectionKind {
 }
 
 pub(super) fn connection_kind(env_name: &str) -> Option<ConnectionKind> {
-    if env_name.eq_ignore_ascii_case("DATABASE_DSN") {
-        Some(ConnectionKind::Relational)
-    } else if env_name.eq_ignore_ascii_case("REDIS_DSN") {
-        Some(ConnectionKind::Redis)
-    } else {
-        None
+    match common::alias_family(env_name) {
+        Some(common::Family::Relational) => Some(ConnectionKind::Relational),
+        Some(common::Family::Redis) => Some(ConnectionKind::Redis),
+        _ => None,
     }
 }
 
@@ -291,6 +289,28 @@ fn resolve_target<'a>(
         .filter(|datastore| kind.accepts(datastore.engine))
         .collect();
 
+    let family = match kind {
+        ConnectionKind::Relational => common::Family::Relational,
+        ConnectionKind::Redis => common::Family::Redis,
+        ConnectionKind::Mongo => common::Family::Mongo,
+    };
+    match common::prefixed_alias_target(ir, unit, key, family) {
+        Ok(Some(datastore)) => {
+            if file_target.is_some_and(|d| d.name != datastore.name) {
+                return Some(Err(
+                    "the secret filename and the variable prefix identify different datastores"
+                        .to_string(),
+                ));
+            }
+            return Some(Ok(ResolvedConnection {
+                datastore,
+                redis_index: None,
+            }));
+        }
+        Ok(None) => {}
+        Err(reason) => return Some(Err(reason)),
+    }
+
     let mut hints: Vec<&str> = Vec::new();
     for (env_key, env_value) in &unit.env {
         if unit.secrets.contains(env_key) {
@@ -372,7 +392,46 @@ fn port_prefix(key: &str) -> Option<String> {
 }
 
 pub(super) fn discovery_service_name(name: &str) -> String {
-    tf_name(name)
+    let label = tf_name(name);
+    if label.len() <= 63 {
+        return label;
+    }
+    let hash = short_hash(&label);
+    let stem = label[..63 - hash.len() - 1].trim_end_matches('-');
+    format!("{stem}-{hash}")
+}
+
+pub(super) fn discovery_collision_error(ir: &ProjectIR) -> Option<String> {
+    let mut seen: IndexMap<String, &str> = IndexMap::new();
+    for unit in &ir.compute {
+        let name = discovery_service_name(&unit.name);
+        if let Some(previous) = seen.insert(name.clone(), unit.name.as_str())
+            && previous != unit.name
+        {
+            return Some(format!(
+                "service names {} and {} produce the same AWS discovery name {}; rename one of them",
+                quote(previous),
+                quote(&unit.name),
+                quote(&name)
+            ));
+        }
+    }
+    if uses_ec2_network(ir) {
+        for &a in &ec2_unit_indices(ir) {
+            for &b in &ec2_unit_indices(ir) {
+                let first = &ir.compute[a];
+                let second = &ir.compute[b];
+                if a != b && docker_name(&first.name).eq_ignore_ascii_case(&ec2_address(second)) {
+                    return Some(format!(
+                        "EC2 service names {} and {} produce conflicting Docker network names; rename one of them",
+                        quote(&first.name),
+                        quote(&second.name)
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn discovery_namespace() -> &'static str {
@@ -396,7 +455,7 @@ pub(super) struct EnvValue {
 }
 
 impl EnvValue {
-    fn literal(value: &str) -> Self {
+    pub(super) fn literal(value: &str) -> Self {
         let mut out = Self::default();
         out.push_literal(value);
         out
@@ -708,12 +767,103 @@ fn url_host_range(value: &str, url: &ParsedUrl<'_>) -> Option<(usize, usize)> {
     (value.get(start..end) == Some(url.host)).then_some((start, end))
 }
 
+fn push_compute_address(out: &mut EnvValue, target: &ComputeUnit, address: &ComputeAddress) {
+    match address {
+        ComputeAddress::CloudMap => {
+            out.push_literal(&format!("{}.", discovery_service_name(&target.name)));
+            out.push_expr("local.dodeploy_project");
+            out.push_literal(".local");
+        }
+        ComputeAddress::Docker(name) => out.push_literal(name),
+        ComputeAddress::AppRunner(expr) => out.push_expr(expr),
+        ComputeAddress::Manual(_) => {}
+    }
+}
+
+fn mapped_compute_port(target: &ComputeUnit, port: u16) -> u16 {
+    if target.ports.iter().any(|item| item.container == port) {
+        return port;
+    }
+    let mapped: Vec<u16> = target
+        .ports
+        .iter()
+        .filter(|item| item.host == Some(port))
+        .map(|item| item.container)
+        .collect();
+    match mapped.as_slice() {
+        [only] => *only,
+        _ => port,
+    }
+}
+
+/// Rewrite a comma- or semicolon-separated list of bare host:port addresses.
+fn translate_address_list(ir: &ProjectIR, unit: &ComputeUnit, value: &str) -> Option<EnvValue> {
+    let mut out = EnvValue::default();
+    let mut changed = false;
+    let mut start = 0;
+    for (index, ch) in value
+        .char_indices()
+        .chain(std::iter::once((value.len(), ',')))
+    {
+        if index != value.len() && ch != ',' && ch != ';' {
+            continue;
+        }
+        let part = &value[start..index];
+        let trimmed = part.trim();
+        let mut replaced = false;
+        if let Some((host, port)) = common::bare_host_port(trimmed)
+            && host != unit.name
+        {
+            let leading = &part[..part.len() - part.trim_start().len()];
+            let trailing = &part[part.trim_end().len()..];
+            let mut item = EnvValue::default();
+            if let Some(datastore) = ir.datastores.iter().find(|d| d.name == host) {
+                item.push_expr(&datastore_host(datastore));
+                item.push_literal(&format!(":{}", datastore_port(datastore.engine)));
+                replaced = true;
+            } else if let Some(target) = ir.compute.iter().find(|c| c.name == host) {
+                let address = compute_address(ir, unit, target);
+                if !matches!(address, ComputeAddress::Manual(_)) {
+                    push_compute_address(&mut item, target, &address);
+                    let port = if matches!(address, ComputeAddress::AppRunner(_)) {
+                        443
+                    } else {
+                        mapped_compute_port(target, port)
+                    };
+                    item.push_literal(&format!(":{port}"));
+                    replaced = true;
+                }
+            }
+            if replaced {
+                out.push_literal(leading);
+                out.parts.extend(item.parts);
+                out.push_literal(trailing);
+                changed = true;
+            }
+        }
+        if !replaced {
+            out.push_literal(part);
+        }
+        if index < value.len() {
+            out.push_literal(&ch.to_string());
+        }
+        start = index + ch.len_utf8();
+    }
+    changed.then_some(out)
+}
+
 pub(super) fn translate_env(
     ir: &ProjectIR,
     unit: &ComputeUnit,
     key: &str,
     value: &str,
 ) -> EnvValue {
+    if let Some((username, _)) = split_credentials(ir, unit, key)
+        && let Some(username) = username
+    {
+        return EnvValue::literal(&username);
+    }
+
     if host_prefix(key).is_some() {
         match host_target(ir, unit, value) {
             Some(Target::Datastore(datastore)) => {
@@ -721,12 +871,13 @@ pub(super) fn translate_env(
                 out.push_expr(&datastore_host(datastore));
                 return out;
             }
-            Some(Target::Compute(target)) if ir.network.service_discovery => {
-                let mut out = EnvValue::default();
-                out.push_literal(&format!("{}.", discovery_service_name(&target.name)));
-                out.push_expr("local.dodeploy_project");
-                out.push_literal(".local");
-                return out;
+            Some(Target::Compute(target)) => {
+                let address = compute_address(ir, unit, target);
+                if !matches!(address, ComputeAddress::Manual(_)) {
+                    let mut out = EnvValue::default();
+                    push_compute_address(&mut out, target, &address);
+                    return out;
+                }
             }
             _ => {}
         }
@@ -739,6 +890,12 @@ pub(super) fn translate_env(
                     return EnvValue::literal(&datastore_port(datastore.engine).to_string());
                 }
                 Some(Target::Compute(target)) => {
+                    if matches!(
+                        compute_address(ir, unit, target),
+                        ComputeAddress::AppRunner(_)
+                    ) {
+                        return EnvValue::literal("443");
+                    }
                     if let Ok(port) = value.parse::<u16>()
                         && !target.ports.iter().any(|item| item.container == port)
                     {
@@ -762,9 +919,19 @@ pub(super) fn translate_env(
         }
     }
 
+    if !common::is_non_network_key(key)
+        && !value.contains("://")
+        && let Some(addresses) = translate_address_list(ir, unit, value)
+    {
+        return addresses;
+    }
+
     let mut out = EnvValue::default();
     let mut cursor = 0;
-    for url in parse_urls(value) {
+    for (url_start, url_end) in crate::topology::url_spans(value) {
+        let Some(url) = crate::topology::parse_url(&value[url_start..url_end]) else {
+            continue;
+        };
         if url.host == unit.name {
             continue;
         }
@@ -775,12 +942,33 @@ pub(super) fn translate_env(
             continue;
         }
         if let Some(target) = ir.compute.iter().find(|item| item.name == url.host) {
-            if ir.network.service_discovery {
-                out.push_literal(&value[cursor..start]);
-                out.push_literal(&format!("{}.", discovery_service_name(&target.name)));
-                out.push_expr("local.dodeploy_project");
-                out.push_literal(".local");
-                cursor = end;
+            let address = compute_address(ir, unit, target);
+            match address {
+                ComputeAddress::Manual(_) => {}
+                ComputeAddress::AppRunner(_) => {
+                    let scheme = match url.scheme.to_ascii_lowercase().as_str() {
+                        "http" | "https" => "https",
+                        "ws" | "wss" => "wss",
+                        _ => continue,
+                    };
+                    out.push_literal(&value[cursor..url_start]);
+                    out.push_literal(scheme);
+                    out.push_literal("://");
+                    out.push_literal(&value[url_start + url.scheme.len() + 3..start]);
+                    push_compute_address(&mut out, target, &address);
+                    cursor = end;
+                    if url.port.is_some()
+                        && let Some(after) = value[end..].strip_prefix(':')
+                    {
+                        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+                        cursor = end + 1 + digits;
+                    }
+                }
+                _ => {
+                    out.push_literal(&value[cursor..start]);
+                    push_compute_address(&mut out, target, &address);
+                    cursor = end;
+                }
             }
         } else if let Some(datastore) = ir
             .datastores
@@ -868,6 +1056,18 @@ pub(super) fn referenced_connections(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<
             add_target(&datastore.name, None);
         }
 
+        if !value.contains("://") && !common::is_non_network_key(key) {
+            for part in value.split([',', ';']) {
+                if let Some((host, port)) = common::bare_host_port(part) {
+                    if ir.datastores.iter().any(|d| d.name == host) {
+                        add_target(host, None);
+                    } else if let Some(target) = ir.compute.iter().find(|c| c.name == host) {
+                        add_target(host, Some(mapped_compute_port(target, port)));
+                    }
+                }
+            }
+        }
+
         for url in parse_urls(value) {
             if ir
                 .datastores
@@ -896,12 +1096,38 @@ pub(super) fn referenced_connections(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<
 }
 
 pub(super) fn remaining_reference_warnings(ir: &ProjectIR) -> Vec<Diagnostic> {
+    use crate::providers::references;
+
     let mut warnings = Vec::new();
-    for unit in &ir.compute {
+    let specs = secret_specs(ir);
+    for (unit_idx, unit) in ir.compute.iter().enumerate() {
+        if unit.kind == ComputeKind::Stateful {
+            continue;
+        }
         for (key, value) in &unit.env {
-            if is_aws_secret(ir, unit, key, value) {
+            if is_file_secret(unit, key) {
                 continue;
             }
+            let secret = is_aws_secret(ir, unit, key, value);
+            let generated_secret = secret
+                && specs.iter().any(|spec| {
+                    spec.unit_idx == unit_idx
+                        && spec.env_name == effective_secret_name(unit, key)
+                        && spec.var_name.is_none()
+                });
+            if generated_secret {
+                continue;
+            }
+            // These connections already produce a manual requirement.
+            if secret
+                && ((is_fargate_target(unit)
+                    && matches!(resolve_connection(ir, unit, key), Some(Err(_))))
+                    || (!is_fargate_target(unit)
+                        && (unit.secrets.contains(key) || has_managed_datastore_url(ir, value))))
+            {
+                continue;
+            }
+
             let translated = translate_env(ir, unit, key, value);
             let mut remaining = String::new();
             for part in &translated.parts {
@@ -910,37 +1136,106 @@ pub(super) fn remaining_reference_warnings(ir: &ProjectIR) -> Vec<Diagnostic> {
                     Part::Expr(_) => remaining.push('\0'),
                 }
             }
-            // Discovery addresses are rendered as "<service>." followed by an expression.
-            let mut tokens: Vec<&str> = Vec::new();
-            for token in remaining
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')))
-            {
-                if !token.is_empty() {
-                    tokens.push(token);
+            let remaining_refs = references::extract(key, &remaining);
+            let mut reported: Vec<String> = Vec::new();
+            let mut add = |message: String, reported: &mut Vec<String>| {
+                if !reported.contains(&message) {
+                    reported.push(message.clone());
+                    warnings.push(Diagnostic::manual_requirement(
+                        DiagnosticStage::Render,
+                        message,
+                    ));
                 }
-            }
-            let mut reported: Vec<&str> = Vec::new();
-            for name in ir
-                .compute
-                .iter()
-                .map(|item| item.name.as_str())
-                .chain(ir.datastores.iter().map(|item| item.name.as_str()))
-            {
-                if name == unit.name || reported.contains(&name) {
+            };
+
+            for reference in references::extract(key, value) {
+                if common::is_loopback(reference.host) {
+                    add(references::loopback_message(unit, key), &mut reported);
                     continue;
                 }
-                let found = tokens.iter().any(|token| {
-                    *token == name || token.split_once(':').is_some_and(|(host, _)| host == name)
-                });
-                if found {
-                    reported.push(name);
-                    warnings.push(Diagnostic::warning(
-                        DiagnosticStage::Render,
+                if let Some(name) = references::known(ir, unit, reference.host) {
+                    let resolved = if secret {
+                        false
+                    } else {
+                        aws_reference_resolved(
+                            ir,
+                            unit,
+                            key,
+                            &reference,
+                            &remaining_refs,
+                            &translated,
+                        )
+                    };
+                    if resolved {
+                        continue;
+                    }
+                    let reason = ir
+                        .compute
+                        .iter()
+                        .find(|target| target.name == name)
+                        .and_then(|target| match compute_address(ir, unit, target) {
+                            ComputeAddress::Manual(reason) => Some(reason),
+                            _ => None,
+                        });
+                    let message = if secret {
+                        format!(
+                            "{}: secret {} refers to Compose service {}; supply the deployed connection value",
+                            quote(&unit.name),
+                            quote(effective_secret_name(unit, key)),
+                            quote(name)
+                        )
+                    } else if let Some(reason) = reason {
+                        format!(
+                            "{}: environment variable {} still refers to Compose service {}; {}; configure the deployed endpoint manually",
+                            quote(&unit.name),
+                            quote(key),
+                            quote(name),
+                            reason
+                        )
+                    } else {
                         format!(
                             "{}: environment variable {} still refers to Compose service {}; verify or replace this reference before applying",
                             quote(&unit.name),
                             quote(key),
                             quote(name)
+                        )
+                    };
+                    add(message, &mut reported);
+                } else if references::unknown_internal(ir, unit, &reference)
+                    && references::report_unknown(key, &reference)
+                {
+                    add(
+                        references::unknown_message(unit, key, secret, reference.host),
+                        &mut reported,
+                    );
+                }
+            }
+        }
+
+        if unit.target == Some(ComputeTarget::Apprunner) {
+            for target in cyclic_apprunner_targets(ir) {
+                let variable = format!("var.{}", apprunner_host_variable(target));
+                let interpolation = format!("${{{variable}}}");
+                let used = unit.env.iter().any(|(key, value)| {
+                    (!is_aws_secret(ir, unit, key, value)
+                        && translate_env(ir, unit, key, value)
+                            .hcl()
+                            .contains(&interpolation))
+                        || (unit.secrets.contains(key)
+                            && specs.iter().any(|spec| {
+                                spec.unit_idx == unit_idx
+                                    && spec.env_name == effective_secret_name(unit, key)
+                                    && spec.value_expr.contains(&interpolation)
+                            }))
+                });
+                if used {
+                    warnings.push(Diagnostic::manual_requirement(
+                        DiagnosticStage::Render,
+                        format!(
+                            "{}: connection to App Runner service {} is part of a cycle; set {} to the destination hostname",
+                            quote(&unit.name),
+                            quote(&target.name),
+                            variable
                         ),
                     ));
                 }
@@ -948,4 +1243,44 @@ pub(super) fn remaining_reference_warnings(ir: &ProjectIR) -> Vec<Diagnostic> {
         }
     }
     warnings
+}
+
+fn aws_reference_resolved(
+    ir: &ProjectIR,
+    unit: &ComputeUnit,
+    key: &str,
+    reference: &crate::providers::references::Reference<'_>,
+    remaining: &[crate::providers::references::Reference<'_>],
+    translated: &EnvValue,
+) -> bool {
+    use crate::providers::references::ReferenceKind;
+
+    if let Some(target) = ir.compute.iter().find(|c| c.name == reference.host) {
+        match compute_address(ir, unit, target) {
+            ComputeAddress::Manual(_) => return false,
+            ComputeAddress::Docker(_) => {
+                return match reference.kind {
+                    ReferenceKind::Url => true,
+                    ReferenceKind::Host => {
+                        host_prefix(key).is_some()
+                            && unit
+                                .env
+                                .get(key)
+                                .is_some_and(|value| value == reference.host)
+                    }
+                    ReferenceKind::HostPort => {
+                        !common::is_non_network_key(key)
+                            && unit
+                                .env
+                                .get(key)
+                                .is_some_and(|value| !value.contains("://"))
+                    }
+                };
+            }
+            ComputeAddress::CloudMap | ComputeAddress::AppRunner(_) => {}
+        }
+    }
+    let original = unit.env.get(key).map(String::as_str).unwrap_or("");
+    translated != &EnvValue::literal(original)
+        && !remaining.iter().any(|item| item.host == reference.host)
 }

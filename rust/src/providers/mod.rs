@@ -6,6 +6,7 @@ pub(crate) mod connection_options;
 pub(crate) mod connections;
 pub mod gcp;
 mod limitations;
+pub(crate) mod references;
 pub(crate) mod runtime;
 pub mod shared;
 
