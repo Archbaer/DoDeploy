@@ -18,6 +18,11 @@ variable "vpc_cidr" {
 variable "db_password" {
   type        = string
   sensitive   = true
+  nullable    = false
   description = "Root password for managed databases — set via TF_VAR_db_password or a secrets backend"
+  validation {
+    condition     = try(length(var.db_password) > 0 && length(var.db_password) <= 128, false)
+    error_message = "Database password must contain 1 to 128 characters."
+  }
 }
 

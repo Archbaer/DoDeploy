@@ -76,7 +76,7 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 | Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 146 Rust tests pass. |
 | Rust distribution (0.5.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. `v0.5.0` GitHub Release assets, npm @archbaer/dodeploy@0.5.0 (latest), GitHub Packages, and Homebrew tap formula are published; macOS Developer ID signing/notarization remains pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
-| Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, managed MongoDB on GCP/Azure, extra public routes, GCP secret/registry wiring, and automated image build/push. AWS/Azure render provider secret injection and ECR/ACR pull paths; application auth/WAF and ACM certificate selection remain manual. |
+| Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, managed MongoDB on GCP/Azure, extra public routes, and automated image build/push. AWS/GCP/Azure render provider secret injection and container registries; application auth/WAF and ACM certificate selection remain manual. |
 
 **Stack:** Release binary: Rust 2024 (`clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`, `tempfile`), synchronous stdio MCP server with no async runtime. Node.js ≥ 22.12 runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
@@ -128,7 +128,7 @@ By default `generate` writes six files to `dodeploy-infra/`: `providers.tf`, `va
 | Object storage | S3 + public access block | GCS + uniform access | Storage account + private containers |
 | Stateful workloads, persistent volumes | Deferred TODOs | Deferred TODOs | Deferred TODOs |
 
-A recommendation does not imply every provider emits the resource: AWS/Azure render secrets and ECR/ACR pull paths, while EFS, Cloud CDN, Azure Files, and GCP Artifact Registry/Secret Manager remain recommendation/deferred work. See [Providers](docs/providers.md) and [Generated Terraform](docs/generated-terraform.md) for exact mappings and limitations.
+A recommendation does not imply every provider emits the resource: AWS/Azure render secrets and ECR/ACR pull paths, while EFS, Cloud CDN, and Azure Files remain recommendation/deferred work. See [Providers](docs/providers.md) and [Generated Terraform](docs/generated-terraform.md) for exact mappings and limitations.
 
 ## Technical decisions
 
@@ -145,11 +145,11 @@ A recommendation does not imply every provider emits the resource: AWS/Azure ren
 ## Security invariants
 
 - DoDeploy does not call cloud APIs, read cloud credentials, or apply Terraform.
-- Generated environment blocks omit secret keys (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) and Docker `*_FILE=/run/secrets/*` contracts. AWS uses Secrets Manager + ECS secrets/IAM; Azure uses Container Apps secrets; `_FILE` entries are translated to their base env/DSN variable (verify the app supports it); GCP still emits `TODO(dodeploy)` notes.
+- Generated environment blocks keep secret keys (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) out of plain environment values. AWS uses Secrets Manager + ECS secrets/IAM; Azure uses Container Apps secrets; on AWS and Azure, `_FILE` entries are translated to their base env/DSN variable (verify the app supports it). GCP uses Secret Manager and mounts secret files; see [GCP deployments](docs/gcp.md).
 - `db_password` and `redis_password` are required sensitive Terraform variables with no defaults. AWS RDS is private with reconciled username/database, ElastiCache uses TLS/AUTH, and Azure Flexible Server uses a delegated subnet/private DNS and VNet-integrated Container Apps environment with `public_network_access_enabled = false`.
 - Generated object storage uses private-oriented defaults: S3 public access block, GCS uniform bucket-level access, Azure private containers (no public IAM policy is added).
 - Release installers verify SHA-256 before extracting and never invoke `sudo`; CI runs OSV, `cargo-deny`, and npm audit gates.
-- Gaps: stateful VMs, persistent mounts, GCP secret/registry resources, automated image build/push, and application-level auth/WAF remain manual or deferred; review generated IAM, network, and production controls before applying.
+- Gaps: stateful VMs, persistent mounts, automated image build/push, and application-level auth/WAF remain manual or deferred; review generated IAM, network, and production controls before applying.
 
 ## Docs
 
