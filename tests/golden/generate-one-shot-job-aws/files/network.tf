@@ -88,12 +88,18 @@ resource "aws_route_table_association" "private_b" {
   route_table_id = aws_route_table.private.id
 }
 resource "aws_security_group" "service_migrate" {
-  name_prefix = "service_migrate-"
-  vpc_id      = aws_vpc.main.id
+  name   = "batch-${var.environment}-migrate-sg"
+  vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
 }

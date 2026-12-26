@@ -5,6 +5,16 @@ variable "project_name" {
   default = "multi-web"
 }
 
+variable "environment" {
+  type        = string
+  default     = "dev"
+  description = "Deployment environment suffix (1-8 lowercase letters, digits, or hyphens)"
+  validation {
+    condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.environment))
+    error_message = "environment must be 1-8 lowercase letters, digits, or single hyphens, and must not begin or end with a hyphen."
+  }
+}
+
 variable "region" {
   type    = string
   default = "us-east-1"
@@ -15,9 +25,31 @@ variable "vpc_cidr" {
   default = "10.0.0.0/16"
 }
 
+variable "certificate_arn" {
+  type        = string
+  default     = null
+  description = "ACM certificate ARN; when set the ALB serves HTTPS on 443 and redirects HTTP 80, otherwise HTTP listeners use the Compose host ports"
+}
+
 variable "db_password" {
   type        = string
   sensitive   = true
   description = "Master password for managed databases — set via TF_VAR_db_password or a secrets backend"
+}
+
+variable "redis_password" {
+  type        = string
+  sensitive   = true
+  description = "ElastiCache Redis AUTH token (16-128 printable characters; allowed punctuation: ! & # $ ^ < > -) — set via TF_VAR_redis_password or a secrets backend"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9!&#$^<>-]{16,128}$", var.redis_password))
+    error_message = "redis_password must be 16-128 printable characters; allowed punctuation: ! & # $ ^ < > -"
+  }
+}
+
+variable "alarm_email" {
+  type        = string
+  default     = ""
+  description = "Optional email address for CloudWatch alarm notifications"
 }
 

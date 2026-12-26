@@ -87,33 +87,29 @@ resource "aws_route_table_association" "private_b" {
   subnet_id      = aws_subnet.private_b.id
   route_table_id = aws_route_table.private.id
 }
-# Public web TCP ports are assumed to serve HTTP; verify application protocol before applying.
+# Public web routes serve HTTP unless certificate_arn is set; multiple routes keep HTTPS on each unique Compose host port (ALB cannot bind multiple listeners to 443). Review app auth/WAF before production.
 resource "aws_security_group" "alb" {
-  name   = "frontend-api-alb"
+  name   = "frontend-api-${var.environment}-alb-sg"
   vpc_id = aws_vpc.main.id
-
-  ingress {
-    from_port   = 8080
-    to_port     = 8080
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-  ingress {
-    from_port   = 9000
-    to_port     = 9000
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+  dynamic "ingress" {
+    for_each = [8080, 9000]
+    content {
+      from_port   = ingress.value
+      to_port     = ingress.value
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
   }
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [var.vpc_cidr]
   }
 }
 
 resource "aws_lb" "main" {
-  name               = "frontend-api-alb"
+  name               = "frontend-api-${var.environment}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = [aws_subnet.public_a.id, aws_subnet.public_b.id]
@@ -121,14 +117,26 @@ resource "aws_lb" "main" {
 }
 
 resource "aws_lb_target_group" "frontend" {
-  name_prefix = "dd-"
+  name        = "frontend-ap-${var.environment}-tg-frontend"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
   target_type = "ip"
+  health_check {
+    enabled             = true
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    interval            = 30
+    timeout             = 5
+    path                = "/"
+    port                = "traffic-port"
+    protocol            = "HTTP"
+    matcher             = "200-399"
+  }
 }
 
 resource "aws_lb_listener" "frontend_8080" {
+  count             = var.certificate_arn == null ? 1 : 0
   load_balancer_arn = aws_lb.main.arn
   port              = 8080
   protocol          = "HTTP"
@@ -138,15 +146,40 @@ resource "aws_lb_listener" "frontend_8080" {
   }
 }
 
+resource "aws_lb_listener" "frontend_8080_https" {
+  count             = var.certificate_arn != null ? 1 : 0
+  load_balancer_arn = aws_lb.main.arn
+  port              = 8080
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.certificate_arn
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.frontend.arn
+  }
+}
+
 resource "aws_lb_target_group" "api" {
-  name_prefix = "dd-"
+  name        = "frontend-api-${var.environment}-tg-api"
   port        = 9000
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
   target_type = "ip"
+  health_check {
+    enabled             = true
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    interval            = 30
+    timeout             = 5
+    path                = "/"
+    port                = "traffic-port"
+    protocol            = "HTTP"
+    matcher             = "200-399"
+  }
 }
 
 resource "aws_lb_listener" "api_9000" {
+  count             = var.certificate_arn == null ? 1 : 0
   load_balancer_arn = aws_lb.main.arn
   port              = 9000
   protocol          = "HTTP"
@@ -155,35 +188,66 @@ resource "aws_lb_listener" "api_9000" {
     target_group_arn = aws_lb_target_group.api.arn
   }
 }
+
+resource "aws_lb_listener" "api_9000_https" {
+  count             = var.certificate_arn != null ? 1 : 0
+  load_balancer_arn = aws_lb.main.arn
+  port              = 9000
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.certificate_arn
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.api.arn
+  }
+}
 resource "aws_security_group" "service_frontend" {
-  name_prefix = "service_frontend-"
-  vpc_id      = aws_vpc.main.id
+  name   = "frontend-api-${var.environment}-frontend-sg"
+  vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
 resource "aws_security_group" "service_api" {
-  name_prefix = "service_api-"
-  vpc_id      = aws_vpc.main.id
+  name   = "frontend-api-${var.environment}-api-sg"
+  vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
 resource "aws_security_group" "service_db" {
-  name_prefix = "service_db-"
-  vpc_id      = aws_vpc.main.id
+  name   = "frontend-api-${var.environment}-db-sg"
+  vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
 }

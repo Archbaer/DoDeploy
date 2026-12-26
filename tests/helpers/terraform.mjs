@@ -113,7 +113,13 @@ export function verifyTerraform(dir, options) {
               ? "10.0.0.0/16"
               : name.endsWith("_password")
                 ? "Synthetic-Test-Password-123!"
-                : "synthetic-test-value",
+                : name === "environment"
+                  ? "dev"
+                  : name === "alarm_email"
+                    ? ""
+                    : name === "certificate_arn"
+                      ? null
+                      : "synthetic-test-value",
     ]),
   );
   writeFileSync(testPath, contract);

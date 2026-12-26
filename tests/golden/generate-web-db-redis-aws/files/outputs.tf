@@ -8,5 +8,5 @@ output "db_db_address" {
 }
 
 output "cache_cache_address" {
-  value = aws_elasticache_cluster.cache.cache_nodes[0].address
+  value = aws_elasticache_replication_group.cache.primary_endpoint_address
 }

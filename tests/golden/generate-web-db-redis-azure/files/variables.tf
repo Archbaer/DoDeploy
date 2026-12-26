@@ -5,6 +5,16 @@ variable "project_name" {
   default = "app"
 }
 
+variable "environment" {
+  type    = string
+  default = "dev"
+
+  validation {
+    condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.environment))
+    error_message = "environment must be 1-8 lowercase letters, numbers, or single hyphens, and start/end with a letter or number."
+  }
+}
+
 variable "region" {
   type    = string
   default = "eastus"
@@ -21,3 +31,14 @@ variable "db_password" {
   description = "Administrator password for managed databases — set via TF_VAR_db_password or a secrets backend"
 }
 
+variable "api__database_url" {
+  type        = string
+  sensitive   = true
+  description = "Sensitive value for service api env DATABASE_URL — set via TF_VAR_api__database_url or a secrets backend"
+}
+
+variable "api__redis_url" {
+  type        = string
+  sensitive   = true
+  description = "Sensitive value for service api env REDIS_URL — set via TF_VAR_api__redis_url or a secrets backend"
+}

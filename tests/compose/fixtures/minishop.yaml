@@ -1,0 +1,289 @@
+name: minishop
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-node-build: &node-build
+  context: .
+  dockerfile: docker/node-service.Dockerfile
+
+x-app-base: &app-base
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 15s
+  logging: *default-logging
+  healthcheck:
+    test: ["CMD", "node", "healthcheck.mjs"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 8s
+  deploy:
+    resources:
+      limits:
+        cpus: "0.25"
+        memory: 512M
+      reservations:
+        cpus: "0.05"
+        memory: 64M
+
+services:
+  proxy:
+    image: minishop/proxy:local
+    build:
+      context: .
+      dockerfile: docker/nginx/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    stop_grace_period: 10s
+    ports:
+      - "8080:8080"
+    networks:
+      - edge
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 512M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
+
+  gateway:
+    <<: *app-base
+    image: minishop/gateway:local
+    build:
+      <<: *node-build
+      args:
+        SERVICE: gateway
+    environment:
+      PORT: "3000"
+      ORDERS_ENDPOINT: http://orders:3001
+      INVENTORY_ENDPOINT: http://inventory:3002
+      NOTIFICATIONS_ENDPOINT: http://notifications:3003
+    expose:
+      - "3000"
+    networks:
+      - edge
+      - app
+    depends_on:
+      orders:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+      notifications:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1024M
+        reservations:
+          cpus: "0.1"
+          memory: 128M
+
+  orders:
+    <<: *app-base
+    image: minishop/orders:local
+    build:
+      <<: *node-build
+      args:
+        SERVICE: orders
+    environment:
+      PORT: "3001"
+      INVENTORY_ENDPOINT: http://inventory:3002
+      DATABASE_DSN_FILE: /run/secrets/database_dsn
+      REDIS_DSN_FILE: /run/secrets/redis_dsn
+    secrets:
+      - database_dsn
+      - redis_dsn
+    expose:
+      - "3001"
+    networks:
+      - app
+      - data
+    depends_on:
+      inventory:
+        condition: service_healthy
+      orders-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  inventory:
+    <<: *app-base
+    image: minishop/inventory:local
+    build:
+      <<: *node-build
+      args:
+        SERVICE: inventory
+    environment:
+      PORT: "3002"
+      REDIS_DSN_FILE: /run/secrets/redis_dsn
+    secrets:
+      - redis_dsn
+    expose:
+      - "3002"
+    networks:
+      - app
+      - data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  notifications:
+    <<: *app-base
+    image: minishop/notifications:local
+    build:
+      <<: *node-build
+      args:
+        SERVICE: notifications
+    environment:
+      PORT: "3003"
+      REDIS_DSN_FILE: /run/secrets/redis_dsn
+    secrets:
+      - redis_dsn
+    expose:
+      - "3003"
+    networks:
+      - app
+      - data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  orders-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    shm_size: 128mb
+    command:
+      - postgres
+      - -c
+      - max_connections=50
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - log_min_duration_statement=250
+      - -c
+      - log_parameter_max_length=0
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_DB: orders
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - orders_db_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - data
+    logging: *default-logging
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders -d orders -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    user: redis
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --appendfsync everysec
+        --maxmemory 96mb
+        --maxmemory-policy noeviction
+        --requirepass "$$(cat /run/secrets/redis_password)"
+    secrets:
+      - redis_password
+    volumes:
+      - redis_data:/data
+    networks:
+      - data
+    logging: *default-logging
+    stop_grace_period: 30s
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$(cat /run/secrets/redis_password)" redis-cli -h 127.0.0.1 ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 160M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
+
+volumes:
+  orders_db_data:
+  redis_data:
+
+networks:
+  edge:
+    driver: bridge
+  app:
+    driver: bridge
+    internal: true
+  data:
+    driver: bridge
+    internal: true
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  database_dsn:
+    file: ./secrets/database_dsn.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+  redis_dsn:
+    file: ./secrets/redis_dsn.txt
