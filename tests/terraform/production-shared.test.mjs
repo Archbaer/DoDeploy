@@ -102,6 +102,7 @@ describe("shared production generation checks", () => {
       const assertions = [];
       const variables = {};
       if (provider === "aws") {
+        variables.project_name = "minishop";
         variables.environment = "prod";
         variables.certificate_arn =
           "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
