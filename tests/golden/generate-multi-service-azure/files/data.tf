@@ -11,7 +11,7 @@ resource "azurerm_postgresql_flexible_server" "pg" {
   delegated_subnet_id           = azurerm_subnet.postgres.id
   private_dns_zone_id           = azurerm_private_dns_zone.postgres.id
   public_network_access_enabled = false
-  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.postgres]
+  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.postgres, terraform_data.database_password_separation]
 
   high_availability {
     mode = "ZoneRedundant"
@@ -35,12 +35,47 @@ resource "azurerm_postgresql_flexible_server_database" "pg" {
 }
 # Production budget: Standard SKU provides HA replicas.
 resource "azurerm_redis_cache" "cache" {
-  name                 = "${local.name_prefix}-cache-${random_id.suffix.hex}"
-  location             = azurerm_resource_group.main.location
-  resource_group_name  = azurerm_resource_group.main.name
-  capacity             = 1
-  family               = "C"
-  sku_name             = "Standard"
-  non_ssl_port_enabled = false
-  minimum_tls_version  = "1.2"
+  name                          = "${local.name_prefix}-cache-${random_id.suffix.hex}"
+  location                      = azurerm_resource_group.main.location
+  resource_group_name           = azurerm_resource_group.main.name
+  capacity                      = 1
+  family                        = "C"
+  sku_name                      = "Standard"
+  non_ssl_port_enabled          = false
+  minimum_tls_version           = "1.2"
+  public_network_access_enabled = false
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
+
+resource "azurerm_private_endpoint" "cache-redis" {
+  name                = "${local.name_prefix}-cache-redis-pe"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  subnet_id           = azurerm_subnet.private_endpoints.id
+
+  private_service_connection {
+    name                           = "cache-redis"
+    private_connection_resource_id = azurerm_redis_cache.cache.id
+    subresource_names              = ["redisCache"]
+    is_manual_connection           = false
+  }
+
+  private_dns_zone_group {
+    name                 = "redis"
+    private_dns_zone_ids = [azurerm_private_dns_zone.redis.id]
+  }
+
+  depends_on = [azurerm_private_dns_zone_virtual_network_link.redis]
+}
+resource "terraform_data" "database_password_separation" {
+  lifecycle {
+    precondition {
+      condition     = nonsensitive(length(distinct([var.db_password, var.pg_app_password])) == 2)
+      error_message = "Each Azure database administrator and application user must have a distinct password."
+    }
+  }
+}
+# TODO(dodeploy): database "pg": create restricted application user "dodeploy_app" with password from var.pg_app_password and grant only required privileges on database "pg" before starting applications; see docs/azure-migration.md

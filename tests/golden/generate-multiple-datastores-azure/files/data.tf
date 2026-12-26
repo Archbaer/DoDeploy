@@ -11,7 +11,7 @@ resource "azurerm_postgresql_flexible_server" "pg" {
   delegated_subnet_id           = azurerm_subnet.postgres.id
   private_dns_zone_id           = azurerm_private_dns_zone.postgres.id
   public_network_access_enabled = false
-  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.postgres]
+  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.postgres, terraform_data.database_password_separation]
 }
 
 resource "azurerm_postgresql_flexible_server_database" "pg" {
@@ -19,18 +19,17 @@ resource "azurerm_postgresql_flexible_server_database" "pg" {
   server_id = azurerm_postgresql_flexible_server.pg.id
 }
 resource "azurerm_mysql_flexible_server" "mysql" {
-  name                          = "${local.name_prefix}-mysql-${random_id.suffix.hex}"
-  resource_group_name           = azurerm_resource_group.main.name
-  location                      = azurerm_resource_group.main.location
-  administrator_login           = "dodeploy"
-  administrator_password        = var.db_password
-  sku_name                      = "B_Standard_B1ms"
-  version                       = "8.0.21"
-  zone                          = "1"
-  delegated_subnet_id           = azurerm_subnet.mysql.id
-  private_dns_zone_id           = azurerm_private_dns_zone.mysql.id
-  public_network_access_enabled = false
-  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.mysql]
+  name                   = "${local.name_prefix}-mysql-${random_id.suffix.hex}"
+  resource_group_name    = azurerm_resource_group.main.name
+  location               = azurerm_resource_group.main.location
+  administrator_login    = "dodeploy"
+  administrator_password = var.mysql_admin_password
+  sku_name               = "B_Standard_B1ms"
+  version                = "8.0.21"
+  zone                   = "1"
+  delegated_subnet_id    = azurerm_subnet.mysql.id
+  private_dns_zone_id    = azurerm_private_dns_zone.mysql.id
+  depends_on             = [azurerm_private_dns_zone_virtual_network_link.mysql, terraform_data.database_password_separation]
 }
 
 resource "azurerm_mysql_flexible_database" "mysql" {
@@ -50,4 +49,12 @@ resource "azurerm_redis_cache" "cache" {
   sku_name             = "Basic"
   non_ssl_port_enabled = false
   minimum_tls_version  = "1.2"
+}
+resource "terraform_data" "database_password_separation" {
+  lifecycle {
+    precondition {
+      condition     = nonsensitive(length(distinct([var.db_password, var.mysql_admin_password])) == 2)
+      error_message = "Each Azure database administrator and application user must have a distinct password."
+    }
+  }
 }

@@ -1,5 +1,10 @@
 use indexmap::{IndexMap, IndexSet};
 
+#[path = "azure/connections.rs"]
+mod connections;
+#[path = "azure/infrastructure.rs"]
+mod infrastructure;
+
 use crate::hcl::{align_files, duplicate_label_error, quote, tf_name};
 use crate::ir::{
     Budget, ComputeKind, ComputeUnit, CostTier, Datastore, DatastoreEngine, Diagnostic,
@@ -298,12 +303,30 @@ fn truncate_azure_name(base: String, max_len: usize) -> String {
     truncated
 }
 
+fn short_hash(value: &str) -> String {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in value.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    format!("{hash:08x}")
+}
+
+fn bounded_cloud_name(label: &str, max_len: usize) -> String {
+    if label.len() <= max_len {
+        return truncate_azure_name(label.to_string(), max_len);
+    }
+    let hash = short_hash(label);
+    let stem = truncate_azure_name(label.to_string(), max_len - hash.len() - 1);
+    format!("{stem}-{hash}")
+}
+
 fn cloud_resource_name(cloud_label: &str) -> String {
     format!("\"${{local.name_prefix}}-{cloud_label}-${{random_id.suffix.hex}}\"")
 }
 
 fn container_app_name(label: &str) -> String {
-    let short = truncate_azure_name(label.to_string(), CONTAINER_APP_MAX_LABEL);
+    let short = bounded_cloud_name(label, CONTAINER_APP_MAX_LABEL);
     format!("\"${{local.container_app_prefix}}-{short}\"")
 }
 
@@ -329,6 +352,65 @@ fn duplicate_label_message(ir: &ProjectIR) -> Option<String> {
     combined.extend(datastore_names);
     combined.extend(storage_names);
     duplicate_label_error(&combined, "service, datastore or storage")
+}
+
+fn cloud_collision_error(ir: &ProjectIR) -> Option<String> {
+    let apps: Vec<(&str, String)> = ir
+        .compute
+        .iter()
+        .filter(|unit| unit.kind != ComputeKind::Stateful)
+        .map(|unit| {
+            (
+                unit.name.as_str(),
+                bounded_cloud_name(&tf_name(&unit.name), CONTAINER_APP_MAX_LABEL),
+            )
+        })
+        .collect();
+    let stores: Vec<(&str, String)> = ir
+        .datastores
+        .iter()
+        .filter(|d| connections::datastore_endpoint(d).is_some())
+        .map(|d| {
+            (
+                d.name.as_str(),
+                bounded_cloud_name(&azure_base_name(&d.name), CLOUD_LABEL_MAX),
+            )
+        })
+        .collect();
+    let images: Vec<(&str, String)> = ir
+        .compute
+        .iter()
+        .filter(|unit| {
+            unit.kind != ComputeKind::Stateful && acr_enabled(ir) && unit_needs_registry(unit)
+        })
+        .map(|unit| (unit.name.as_str(), acr_repository(ir, unit)))
+        .collect();
+    let mut passwords: Vec<(&str, String)> = Vec::new();
+    for d in connections::relational_datastores(ir) {
+        passwords.push((d.name.as_str(), connections::admin_password_var(ir, d)));
+        if connections::restricted_database_users(ir) {
+            passwords.push((d.name.as_str(), connections::app_password_var(d)));
+        }
+    }
+    for (kind, entries) in [
+        ("Container App", apps),
+        ("datastore", stores),
+        ("ACR repository", images),
+        ("database password variable", passwords),
+    ] {
+        let mut seen: IndexMap<&str, &str> = IndexMap::new();
+        for (original, name) in &entries {
+            if let Some(previous) = seen.insert(name.as_str(), original) {
+                return Some(format!(
+                    "{kind} names for {} and {} both resolve to {}; rename one of them",
+                    quote(previous),
+                    quote(original),
+                    quote(name)
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn render_sections<'a>(sections: Vec<Section<'a>>) -> (String, Vec<Diagnostic>) {
@@ -360,7 +442,7 @@ fn render_sections<'a>(sections: Vec<Section<'a>>) -> (String, Vec<Diagnostic>) 
 
 fn providers_tf(ir: &ProjectIR) -> String {
     let backend = if ir.meta.budget == Budget::Production {
-        "  backend \"azurerm\" {}\n"
+        "  # Azure Storage encrypts state at rest and uses blob leases for state locking.\n  # Pass -backend-config with resource_group_name, storage_account_name, container_name and key.\n  backend \"azurerm\" {\n    use_azuread_auth = true\n  }\n"
     } else {
         ""
     };
@@ -441,16 +523,19 @@ fn variables_tf(ir: &ProjectIR, include_builders: bool) -> String {
         "  type    = string\n  default = {}\n}}\n\n",
         quote(&ir.meta.name)
     ));
-    out.push_str("variable \"environment\" {\n  type    = string\n  default = \"dev\"\n\n  validation {\n    condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex(\"^[a-z0-9]+(-[a-z0-9]+)*$\", var.environment))\n    error_message = \"environment must be 1-8 lowercase letters, numbers, or single hyphens, and start/end with a letter or number.\"\n  }\n}\n\n");
+    let environment = if ir.meta.budget == Budget::Production {
+        "prod"
+    } else {
+        "dev"
+    };
+    out.push_str(&format!("variable \"environment\" {{\n  type    = string\n  default = \"{environment}\"\n\n  validation {{\n    condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex(\"^[a-z0-9]+(-[a-z0-9]+)*$\", var.environment))\n    error_message = \"environment must be 1-8 lowercase letters, numbers, or single hyphens, and start/end with a letter or number.\"\n  }}\n}}\n\n"));
     out.push_str("variable \"region\" {\n");
     out.push_str(&format!(
         "  type    = string\n  default = {}\n}}\n\n",
         quote(&ir.meta.region)
     ));
     out.push_str("variable \"vpc_cidr\" {\n  type    = string\n  default = \"10.0.0.0/16\"\n}\n\n");
-    out.push_str(
-        "variable \"db_password\" {\n  type        = string\n  sensitive   = true\n  description = \"Administrator password for managed databases — set via TF_VAR_db_password or a secrets backend\"\n}\n\n",
-    );
+    out.push_str(&infrastructure::database_variables(ir));
     out.push_str(&builder_vars);
     out.push_str(&secret_vars);
     out
@@ -493,7 +578,16 @@ resource "azurerm_subnet" "container_apps" {
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [cidrsubnet(var.vpc_cidr, 7, 0)]
 
-  # Consumption-only Container Apps environments need a /23 subnet; delegation applies to workload profiles.
+  dynamic "delegation" {
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {
+      name = "container-apps"
+      service_delegation {
+        name    = "Microsoft.App/environments"
+        actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+      }
+    }
+  }
 }"#;
 
 const LOG_ANALYTICS_SECTION: &str = r#"resource "azurerm_log_analytics_workspace" "main" {
@@ -573,7 +667,7 @@ resource "azurerm_private_dns_zone_virtual_network_link" "{label}" {{
 
 fn container_app_environment_section(ir: &ProjectIR) -> String {
     let logs = if ir.meta.budget == Budget::Production {
-        "\n  logs_destination           = \"log-analytics\"\n  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id"
+        "\n  logs_destination           = \"log-analytics\"\n  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id\n  zone_redundancy_enabled    = !var.azure_legacy_container_apps"
     } else {
         ""
     };
@@ -583,6 +677,14 @@ fn container_app_environment_section(ir: &ProjectIR) -> String {
   location                 = azurerm_resource_group.main.location
   resource_group_name      = azurerm_resource_group.main.name
   infrastructure_subnet_id = azurerm_subnet.container_apps.id{logs}
+
+  dynamic "workload_profile" {{
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {{
+      name                  = "Consumption"
+      workload_profile_type = "Consumption"
+    }}
+  }}
 }}"#
     )
 }
@@ -602,6 +704,9 @@ fn network_section(ir: &ProjectIR) -> String {
         .any(|datastore| datastore.engine == DatastoreEngine::Mysql)
     {
         chunks.push(datastore_network_section(DatastoreEngine::Mysql));
+    }
+    if infrastructure::redis_enabled(ir) {
+        chunks.push(infrastructure::redis_network());
     }
     if ir.meta.budget == Budget::Production {
         chunks.push(LOG_ANALYTICS_SECTION.to_string());
@@ -719,15 +824,91 @@ fn acr_image_expr(repo: &str, tag: &str) -> String {
     ])
 }
 
-fn image_plan(unit: &ComputeUnit, label: &str, acr_enabled: bool) -> (String, bool) {
+fn legacy_acr_repository(unit: &ComputeUnit) -> String {
+    match &unit.image {
+        Some(image) => image_repo_tag(image).0,
+        None => sanitize_repo_name(&tf_name(&unit.name)),
+    }
+}
+
+/// Preserve existing repositories unless multiple services would share one.
+fn acr_repository(ir: &ProjectIR, unit: &ComputeUnit) -> String {
+    let units: Vec<&ComputeUnit> = ir
+        .compute
+        .iter()
+        .filter(|u| u.kind != ComputeKind::Stateful && unit_needs_registry(u))
+        .collect();
+    let mut counts: IndexMap<String, usize> = IndexMap::new();
+    for u in &units {
+        *counts.entry(legacy_acr_repository(u)).or_default() += 1;
+    }
+    let mut used: IndexSet<String> = counts
+        .iter()
+        .filter(|(_, count)| **count == 1)
+        .map(|(repo, _)| repo.clone())
+        .collect();
+    let own = legacy_acr_repository(unit);
+    if counts.get(&own).copied().unwrap_or(0) <= 1 {
+        return own;
+    }
+    for u in units {
+        if counts.get(&legacy_acr_repository(u)).copied().unwrap_or(0) <= 1 {
+            continue;
+        }
+        let base = sanitize_repo_name(&tf_name(&u.name));
+        let mut candidate = base.clone();
+        if used.contains(&candidate) {
+            candidate = format!("{base}-{}", short_hash(&u.name));
+        }
+        let mut suffix = 2;
+        while used.contains(&candidate) {
+            candidate = format!("{base}-{}-{suffix}", short_hash(&u.name));
+            suffix += 1;
+        }
+        used.insert(candidate.clone());
+        if u.name == unit.name {
+            return candidate;
+        }
+    }
+    own
+}
+
+fn image_plan(
+    ir: &ProjectIR,
+    unit: &ComputeUnit,
+    label: &str,
+    acr_enabled: bool,
+) -> (String, bool) {
     match &unit.image {
         Some(image) if !unit_needs_registry(unit) => (quote(image), false),
         Some(image) if acr_enabled => {
-            let (repo, tag) = image_repo_tag(image);
-            (acr_image_expr(&repo, &tag), true)
+            let (_, tag) = image_repo_tag(image);
+            let repo = acr_repository(ir, unit);
+            if let Some((without_digest, digest)) = image.split_once('@') {
+                let last = without_digest.rsplit('/').next().unwrap_or(without_digest);
+                let has_tag = last
+                    .rsplit_once(':')
+                    .is_some_and(|(repo, tag)| !repo.is_empty() && !tag.is_empty());
+                let reference = if has_tag {
+                    format!("/{repo}:{tag}@{digest}")
+                } else {
+                    format!("/{repo}@{digest}")
+                };
+                (
+                    template_string(&[
+                        TemplatePart::Expr(
+                            "azurerm_container_registry.main.login_server".to_string(),
+                        ),
+                        TemplatePart::Literal(reference),
+                    ]),
+                    true,
+                )
+            } else {
+                (acr_image_expr(&repo, &tag), true)
+            }
         }
         Some(image) => (quote(image), false),
-        None if acr_enabled => (acr_image_expr(&sanitize_repo_name(label), "latest"), true),
+        None if acr_enabled => (acr_image_expr(&acr_repository(ir, unit), "latest"), true),
         None => (format!("var.{label}_image"), false),
     }
 }
@@ -785,46 +966,7 @@ fn url_suffix(raw: &str) -> &str {
 }
 
 fn rewrite_env_value(ir: &ProjectIR, unit: &ComputeUnit, value: &str) -> String {
-    let mut parts = Vec::new();
-    let mut last = 0;
-    let mut offset = 0;
-    let mut changed = false;
-    while offset < value.len() {
-        let Some((rel_start, rel_end)) = find_url_span(&value[offset..]) else {
-            break;
-        };
-        let start = offset + rel_start;
-        let end = offset + rel_end;
-        offset = end;
-        let token = &value[start..end];
-        let Some(parsed) = crate::topology::parse_url(token) else {
-            continue;
-        };
-        let Some(target) = service_rewrite_target(ir, unit, parsed.host) else {
-            continue;
-        };
-        if start > last {
-            parts.push(TemplatePart::Literal(value[last..start].to_string()));
-        }
-        let label = tf_name(&target.name);
-        parts.push(TemplatePart::Literal("https://".to_string()));
-        parts.push(TemplatePart::Expr(format!(
-            "azurerm_container_app.{label}.ingress[0].fqdn"
-        )));
-        let suffix = url_suffix(token);
-        if !suffix.is_empty() && suffix != "/" {
-            parts.push(TemplatePart::Literal(suffix.to_string()));
-        }
-        last = end;
-        changed = true;
-    }
-    if !changed {
-        return quote(value);
-    }
-    if last < value.len() {
-        parts.push(TemplatePart::Literal(value[last..].to_string()));
-    }
-    template_string(&parts)
+    connections::rewrite_urls(ir, unit, value)
 }
 
 struct SecretBinding {
@@ -905,87 +1047,19 @@ fn unique_var_name(raw: &str, used: &mut IndexSet<String>) -> String {
     candidate
 }
 
-fn relational_datastore(ir: &ProjectIR) -> Option<&Datastore> {
-    ir.datastores
-        .iter()
-        .find(|datastore| datastore.engine == DatastoreEngine::Postgres)
-        .or_else(|| {
-            ir.datastores
-                .iter()
-                .find(|datastore| datastore.engine == DatastoreEngine::Mysql)
-        })
-}
-
-fn database_dsn_value(ir: &ProjectIR, datastore: &Datastore) -> String {
-    let label = tf_name(&datastore.name);
-    let identity = database_identity(ir, datastore);
-    let username = identity
-        .username
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "dodeploy".to_string());
-    let database = identity
-        .database
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| label.clone());
-    let mysql = datastore.engine == DatastoreEngine::Mysql;
-    let (scheme, server_type, port, suffix) = if mysql {
-        ("mysql", "azurerm_mysql_flexible_server", 3306, "")
-    } else {
-        (
-            "postgres",
-            "azurerm_postgresql_flexible_server",
-            5432,
-            "?sslmode=require",
-        )
-    };
-    template_string(&[
-        TemplatePart::Literal(format!("{scheme}://{username}:")),
-        TemplatePart::Expr("urlencode(var.db_password)".to_string()),
-        TemplatePart::Literal("@".to_string()),
-        TemplatePart::Expr(format!("{server_type}.{label}.fqdn")),
-        TemplatePart::Literal(format!(":{port}/{database}{suffix}")),
-    ])
-}
-
-fn redis_dsn_value(datastore: &Datastore) -> String {
-    let label = tf_name(&datastore.name);
-    template_string(&[
-        TemplatePart::Literal("rediss://:".to_string()),
-        TemplatePart::Expr(format!(
-            "urlencode(azurerm_redis_cache.{label}.primary_access_key)"
-        )),
-        TemplatePart::Literal("@".to_string()),
-        TemplatePart::Expr(format!("azurerm_redis_cache.{label}.hostname")),
-        TemplatePart::Literal(":6380/0".to_string()),
-    ])
-}
-
 fn synthesized_secret(
     ir: &ProjectIR,
     unit: &ComputeUnit,
+    key: &str,
     base: &str,
     used_vars: &mut IndexSet<String>,
 ) -> (String, Option<String>) {
-    if base.eq_ignore_ascii_case("DATABASE_DSN")
-        && let Some(datastore) = relational_datastore(ir)
-    {
-        return (database_dsn_value(ir, datastore), None);
-    }
-    if base.eq_ignore_ascii_case("REDIS_DSN")
-        && let Some(datastore) = ir
-            .datastores
-            .iter()
-            .find(|datastore| datastore.engine == DatastoreEngine::Redis)
-    {
-        return (redis_dsn_value(datastore), None);
-    }
-    let variable = unique_var_name(&secret_var_base(&unit.name, base), used_vars);
-    (format!("var.{variable}"), Some(variable))
+    connections::synthesize(ir, unit, key, base, used_vars)
 }
 
 fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
     let mut used_secret_names = IndexSet::new();
-    let mut used_vars = IndexSet::new();
+    let mut used_vars = infrastructure::reserved_variables(ir);
     let mut emitted_env = IndexSet::new();
     let mut handled_file_keys = IndexSet::new();
     let mut bindings = Vec::new();
@@ -996,7 +1070,7 @@ fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
                 continue;
             }
             let secret_name = unique_secret_name(base, &mut used_secret_names);
-            let (value_expr, variable) = synthesized_secret(ir, unit, base, &mut used_vars);
+            let (value_expr, variable) = synthesized_secret(ir, unit, key, base, &mut used_vars);
             bindings.push(SecretBinding {
                 env_name: base.to_string(),
                 secret_name,
@@ -1010,12 +1084,17 @@ fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
             continue;
         }
         let secret_name = unique_secret_name(&key, &mut used_secret_names);
-        let variable = unique_var_name(&secret_var_base(&unit.name, &key), &mut used_vars);
+        let (value, variable) = if connections::direct_connection(ir, unit, &key) {
+            synthesized_secret(ir, unit, &key, &key, &mut used_vars)
+        } else {
+            let variable = unique_var_name(&secret_var_base(&unit.name, &key), &mut used_vars);
+            (format!("var.{variable}"), Some(variable))
+        };
         bindings.push(SecretBinding {
             env_name: key,
             secret_name,
-            value: format!("var.{variable}"),
-            variable: Some(variable),
+            value,
+            variable,
         });
     }
     bindings
@@ -1055,7 +1134,7 @@ fn env_section(ir: &ProjectIR, unit: &ComputeUnit, bindings: &[SecretBinding]) -
         blocks.push(format!(
             "      env {{\n        name  = {}\n        value = {}\n      }}",
             quote(key),
-            rewrite_env_value(ir, unit, value)
+            connections::env_value(ir, unit, key, value)
         ));
     }
     for binding in bindings {
@@ -1131,11 +1210,28 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     let label = tf_name(&unit.name);
     let container_name = quote(&truncate_azure_name(label.clone(), 46));
     let app_name = container_app_name(&label);
-    let (image, uses_acr) = image_plan(unit, &label, acr_enabled);
+    let (image, uses_acr) = image_plan(ir, unit, &label, acr_enabled);
     let bindings = secret_bindings(ir, unit);
     let env = env_section(ir, unit, &bindings);
     let secrets = secret_section(&bindings);
-    let access = if uses_acr { ACR_ACCESS_BLOCKS } else { "" };
+    let mut access = if uses_acr {
+        ACR_ACCESS_BLOCKS.to_string()
+    } else {
+        String::new()
+    };
+    let data_dependencies = container_data_dependencies(ir, unit, &bindings);
+    if !data_dependencies.is_empty() {
+        if uses_acr {
+            let mut all = vec!["azurerm_role_assignment.acr_pull".to_string()];
+            all.extend(data_dependencies);
+            access = access.replace(
+                "depends_on = [azurerm_role_assignment.acr_pull]",
+                &format!("depends_on = [{}]", all.join(", ")),
+            );
+        } else {
+            access = format!("\n\n  depends_on = [{}]", data_dependencies.join(", "));
+        }
+    }
     let target_port = ingress_target_port(unit);
     let external = public_tcp_port(unit).is_some();
     let ingress = target_port
@@ -1144,11 +1240,14 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     let probes = target_port
         .map(|port| probes_for(unit, port))
         .unwrap_or_default();
-    let min_replicas = if external {
-        String::new()
-    } else {
-        "\n    min_replicas = 1".to_string()
-    };
+    let min_replicas =
+        if ir.meta.budget == Budget::Production && (external || unit.kind != ComputeKind::Cron) {
+            "\n    min_replicas = 2".to_string()
+        } else if external {
+            String::new()
+        } else {
+            "\n    min_replicas = 1".to_string()
+        };
     let size = container_app_size(unit);
     let command_args = command_args(unit);
     let cpu = size.cpu;
@@ -1156,6 +1255,53 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     format!(
         "resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {app_name}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"{access}{secrets}\n\n  template {{{min_replicas}\n    container {{\n      name   = {container_name}\n      image  = {image}\n      cpu    = {cpu}\n      memory = \"{memory}Mi\"{command_args}{env}{probes}\n    }}\n  }}{ingress}\n}}"
     )
+}
+
+fn container_data_dependencies(
+    ir: &ProjectIR,
+    unit: &ComputeUnit,
+    bindings: &[SecretBinding],
+) -> Vec<String> {
+    let mut expressions = bindings
+        .iter()
+        .map(|binding| binding.value.clone())
+        .collect::<Vec<_>>();
+    for (key, value) in &unit.env {
+        if !unit.secrets.contains(key) && crate::topology::secret_file_base(key, value).is_none() {
+            expressions.push(connections::env_value(ir, unit, key, value));
+        }
+    }
+    let mut dependencies = Vec::new();
+    for d in &ir.datastores {
+        let label = tf_name(&d.name);
+        let Some((host, _)) = connections::datastore_endpoint(d) else {
+            continue;
+        };
+        let referenced = expressions
+            .iter()
+            .any(|expr| expr == &host || expr.contains(&format!("${{{host}}}")));
+        let explicit = ir.meta.budget == Budget::Production && unit.depends_on.contains(&d.name);
+        if !referenced && !explicit {
+            continue;
+        }
+        match d.engine {
+            DatastoreEngine::Postgres => dependencies.push(format!(
+                "azurerm_postgresql_flexible_server_database.{label}"
+            )),
+            DatastoreEngine::Mysql => {
+                dependencies.push(format!("azurerm_mysql_flexible_database.{label}"))
+            }
+            DatastoreEngine::Redis => {
+                if infrastructure::redis_enabled(ir) {
+                    dependencies.push(format!("azurerm_private_endpoint.{label}-redis"));
+                } else {
+                    dependencies.push(format!("azurerm_redis_cache.{label}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    dependencies
 }
 
 fn compute_section(ir: &ProjectIR) -> String {
@@ -1212,7 +1358,7 @@ fn relational_server_block(datastore: &Datastore, ir: &ProjectIR, label: &str) -
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "dodeploy".to_string()),
     );
-    let cloud_label = truncate_azure_name(azure_base_name(&datastore.name), CLOUD_LABEL_MAX);
+    let cloud_label = bounded_cloud_name(&azure_base_name(&datastore.name), CLOUD_LABEL_MAX);
     let server_name = cloud_resource_name(&cloud_label);
     let (server_type, network) = if mysql {
         ("azurerm_mysql_flexible_server", "mysql")
@@ -1229,20 +1375,36 @@ fn relational_server_block(datastore: &Datastore, ir: &ProjectIR, label: &str) -
         "B_Standard_B1ms"
     };
     let production = relational_production_block(ir, mysql);
+    let admin_password = connections::admin_password_var(ir, datastore);
+    // AzureRM computes MySQL public access from the delegated subnet.
+    let public_access = if mysql {
+        ""
+    } else {
+        "  public_network_access_enabled = false\n"
+    };
+    let databases = connections::relational_datastores(ir);
+    let separate = databases.len() > 1
+        || (!databases.is_empty() && connections::restricted_database_users(ir));
+    let dependencies = if separate {
+        format!(
+            "[azurerm_private_dns_zone_virtual_network_link.{network}, terraform_data.database_password_separation]"
+        )
+    } else {
+        format!("[azurerm_private_dns_zone_virtual_network_link.{network}]")
+    };
     format!(
         r#"resource "{server_type}" "{label}" {{
   name                          = {server_name}
   resource_group_name           = azurerm_resource_group.main.name
   location                      = azurerm_resource_group.main.location
   administrator_login           = {login}
-  administrator_password        = var.db_password
+  administrator_password        = var.{admin_password}
   sku_name                      = "{sku}"
   version                       = "{version}"
   zone                          = "1"
   delegated_subnet_id           = azurerm_subnet.{network}.id
   private_dns_zone_id           = azurerm_private_dns_zone.{network}.id
-  public_network_access_enabled = false
-  depends_on                    = [azurerm_private_dns_zone_virtual_network_link.{network}]{production}
+{public_access}  depends_on                    = {dependencies}{production}
 }}"#
     )
 }
@@ -1282,7 +1444,7 @@ fn relational_database_block(datastore: &Datastore, ir: &ProjectIR, label: &str)
 }
 
 fn redis_block(datastore: &Datastore, ir: &ProjectIR, label: &str) -> String {
-    let cloud_label = truncate_azure_name(azure_base_name(&datastore.name), CLOUD_LABEL_MAX);
+    let cloud_label = bounded_cloud_name(&azure_base_name(&datastore.name), CLOUD_LABEL_MAX);
     let production = ir.meta.budget == Budget::Production;
     let sku = if production { "Standard" } else { "Basic" };
     let note = if production {
@@ -1290,7 +1452,12 @@ fn redis_block(datastore: &Datastore, ir: &ProjectIR, label: &str) -> String {
     } else {
         "# Non-production budget: Basic SKU; Standard/Premium provides HA in production."
     };
-    format!(
+    let private = if production {
+        "\n  public_network_access_enabled = false\n\n  lifecycle {\n    prevent_destroy = true\n  }"
+    } else {
+        ""
+    };
+    let cache = format!(
         r#"{note}
 resource "azurerm_redis_cache" "{label}" {{
   name                 = "${{local.name_prefix}}-{cloud_label}-${{random_id.suffix.hex}}"
@@ -1300,9 +1467,17 @@ resource "azurerm_redis_cache" "{label}" {{
   family               = "C"
   sku_name             = "{sku}"
   non_ssl_port_enabled = false
-  minimum_tls_version  = "1.2"
+  minimum_tls_version  = "1.2"{private}
 }}"#
-    )
+    );
+    if production {
+        format!(
+            "{cache}\n\n{}",
+            infrastructure::redis_private_endpoint(label)
+        )
+    } else {
+        cache
+    }
 }
 
 fn datastore_block(datastore: &Datastore, ir: &ProjectIR) -> Result<String, String> {
@@ -1389,6 +1564,35 @@ fn outputs_tf(ir: &ProjectIR) -> String {
             ));
         }
     }
+    if acr_enabled(ir) {
+        lines.push(
+            "output \"container_registry_login_server\" {\n  value = azurerm_container_registry.main.login_server\n}"
+                .to_string(),
+        );
+        let entries: Vec<(String, String)> = ir
+            .compute
+            .iter()
+            .filter(|unit| unit.kind != ComputeKind::Stateful && unit_needs_registry(unit))
+            .map(|unit| {
+                let label = tf_name(&unit.name);
+                let (image, _) = image_plan(ir, unit, &label, true);
+                (quote(&unit.name), image)
+            })
+            .collect();
+        let width = entries
+            .iter()
+            .map(|(key, _)| key.chars().count())
+            .max()
+            .unwrap_or(0);
+        let images = entries
+            .iter()
+            .map(|(key, image)| format!("    {key:<width$} = {image}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        lines.push(format!(
+            "output \"container_registry_images\" {{\n  value = {{\n{images}\n  }}\n}}"
+        ));
+    }
     format!("{HEADER}{}", lines.join("\n\n"))
 }
 
@@ -1436,6 +1640,115 @@ fn port_diagnostics(unit: &ComputeUnit) -> Vec<Diagnostic> {
 }
 
 pub fn render(ir: &ProjectIR) -> RenderResult {
+    let mut result = render_project(ir);
+    if duplicate_label_message(ir).is_some() || cloud_collision_error(ir).is_some() {
+        return result;
+    }
+    let mut pending = connections::connection_issues(ir);
+    let production = ir.meta.budget == Budget::Production;
+
+    if production {
+        for unit in ir
+            .compute
+            .iter()
+            .filter(|u| u.kind != ComputeKind::Stateful)
+        {
+            if acr_enabled(ir) && unit_needs_registry(unit) {
+                pending.push(connections::Pending {
+                    file: "compute.tf",
+                    message: format!(
+                        "service {}: build and push image to ACR repository {} before creating the Container App; first apply the registry with terraform apply -target=azurerm_container_registry.main",
+                        quote(&unit.name),
+                        quote(&acr_repository(ir, unit))
+                    ),
+                });
+            } else if unit.image.is_none() {
+                pending.push(connections::Pending {
+                    file: "compute.tf",
+                    message: format!(
+                        "service {}: publish and supply a container image before applying",
+                        quote(&unit.name)
+                    ),
+                });
+            }
+        }
+        for d in connections::relational_datastores(ir) {
+            pending.push(connections::Pending {
+                file: "data.tf",
+                message: format!(
+                    "database {}: create restricted application user {} with password from var.{} and grant only required privileges on database {} before starting applications; see docs/azure-migration.md",
+                    quote(&d.name),
+                    quote(&connections::application_login(ir, d)),
+                    connections::app_password_var(d),
+                    quote(&connections::database_name(ir, d))
+                ),
+            });
+        }
+        pending.push(connections::Pending {
+            file: "providers.tf",
+            message: "configure the Azure remote state backend with a private, encrypted storage account and Microsoft Entra ID authentication; retain blob lease locking".to_string(),
+        });
+    }
+
+    for item in pending {
+        if let Some(content) = result.files.get_mut(item.file) {
+            if !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(&connections::todo(&item.message));
+            content.push('\n');
+        }
+        result
+            .diagnostics
+            .push(Diagnostic::warning(DiagnosticStage::Render, item.message));
+    }
+
+    // Warn about changed names so existing deployments can review their plans.
+    for unit in ir
+        .compute
+        .iter()
+        .filter(|u| u.kind != ComputeKind::Stateful)
+    {
+        let label = tf_name(&unit.name);
+        if label.len() > CONTAINER_APP_MAX_LABEL {
+            result.diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Render,
+                format!(
+                    "service {}: long Azure Container App name includes a unique hash; existing deployments should review the Azure migration guide",
+                    quote(&unit.name)
+                ),
+            ));
+        }
+        if acr_enabled(ir)
+            && unit_needs_registry(unit)
+            && acr_repository(ir, unit) != legacy_acr_repository(unit)
+        {
+            result.diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Render,
+                format!(
+                    "service {}: ACR repository changed to {} to avoid a collision; push the image to the new repository",
+                    quote(&unit.name),
+                    quote(&acr_repository(ir, unit))
+                ),
+            ));
+        }
+    }
+    for d in &ir.datastores {
+        let name = azure_base_name(&d.name);
+        if connections::datastore_endpoint(d).is_some() && name.len() > CLOUD_LABEL_MAX {
+            result.diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Render,
+                format!(
+                    "datastore {}: long Azure datastore name includes a unique hash; existing deployments should review the Azure migration guide",
+                    quote(&d.name)
+                ),
+            ));
+        }
+    }
+    result
+}
+
+fn render_project(ir: &ProjectIR) -> RenderResult {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for datastore in ir.datastores.iter().filter(|datastore| {
         matches!(
@@ -1446,7 +1759,7 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         diagnostics.extend(resolve_database_version(ProviderId::Azure, datastore).diagnostics);
     }
 
-    let dup_error = duplicate_label_message(ir);
+    let dup_error = duplicate_label_message(ir).or_else(|| cloud_collision_error(ir));
     if let Some(message) = &dup_error {
         diagnostics.push(Diagnostic {
             stage: DiagnosticStage::Render,
@@ -1503,6 +1816,10 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
             ));
         }
         data_sections.push((
+            "database-credentials".to_string(),
+            Box::new(|| Ok(infrastructure::credential_checks(ir))),
+        ));
+        data_sections.push((
             "storage-account".to_string(),
             Box::new(|| Ok(storage_account_section(ir))),
         ));
@@ -1548,6 +1865,10 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
         diagnostics,
     }
 }
+
+#[cfg(test)]
+#[path = "azure/regression_tests.rs"]
+mod regression_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1931,10 +2252,10 @@ mod tests {
         ));
         let compute = result.files.get("compute.tf").unwrap();
         let block = resource_block(compute, "azurerm_container_app", "gateway");
-        assert!(block.contains("\"https://${azurerm_container_app.orders.ingress[0].fqdn}/api\""));
-        assert!(block.contains("\"https://${azurerm_container_app.inventory.ingress[0].fqdn}\""));
+        assert!(block.contains("\"https://${local.container_app_prefix}-orders.internal.${azurerm_container_app_environment.main.default_domain}/api\""));
+        assert!(block.contains("\"https://${local.container_app_prefix}-inventory.internal.${azurerm_container_app_environment.main.default_domain}\""));
         assert!(block.contains(
-            "\"svc=$${foo} https://${azurerm_container_app.orders.ingress[0].fqdn}/v1?x=1\""
+            "\"svc=$${foo} https://${local.container_app_prefix}-orders.internal.${azurerm_container_app_environment.main.default_domain}/v1?x=1\""
         ));
         assert!(block.contains("\"prefix $${literal} %%{raw}\""));
         assert!(block.contains("\"http://worker:9000\""));
@@ -2096,7 +2417,7 @@ mod tests {
             "address_prefixes",
             "cidrsubnet(var.vpc_cidr, 7, 0)"
         ));
-        assert!(!network.contains("Microsoft.App/environments"));
+        assert!(network.contains("Microsoft.App/environments"));
         assert!(!result.diagnostics.iter().any(|diag| {
             diag.message
                 .contains("Container Apps database connectivity requires manual")
@@ -2137,7 +2458,8 @@ mod tests {
         ));
         assert!(has_attr_line(compute, "name", "\"REDIS_DSN\""));
         assert!(has_attr_line(compute, "secret_name", "\"redis-dsn\""));
-        assert!(!compute.contains("REDIS_DSN_FILE"));
+        assert!(!has_attr_line(compute, "name", "\"REDIS_DSN_FILE\""));
+        assert!(compute.contains("TODO(dodeploy)") && compute.contains("REDIS_DSN_FILE"));
         assert!(!compute.contains("/run/secrets/"));
     }
 
@@ -2191,8 +2513,10 @@ mod tests {
         });
         let result = render(&project);
         let compute = result.files.get("compute.tf").unwrap();
-        assert!(!compute.contains("DATABASE_DSN_FILE"));
-        assert!(!compute.contains("REDIS_DSN_FILE"));
+        assert!(!has_attr_line(compute, "name", "\"DATABASE_DSN_FILE\""));
+        assert!(compute.contains("TODO(dodeploy)") && compute.contains("DATABASE_DSN_FILE"));
+        assert!(!has_attr_line(compute, "name", "\"REDIS_DSN_FILE\""));
+        assert!(compute.contains("TODO(dodeploy)") && compute.contains("REDIS_DSN_FILE"));
         assert!(!compute.contains("/run/secrets/"));
         assert!(!compute.contains("plain-in-ir"));
         assert!(compute.contains(
@@ -2211,7 +2535,7 @@ mod tests {
         assert!(has_attr_line(compute, "name", "\"API_TOKEN\""));
         assert!(has_attr_line(compute, "secret_name", "\"api-token\""));
         assert!(has_attr_line(compute, "value", "var.orders__api_token"));
-        assert!(!compute.contains("TODO(dodeploy)"));
+        assert!(compute.contains("translated from a file secret"));
         let variables = result.files.get("variables.tf").unwrap();
         assert!(variables.contains("variable \"orders__api_key\""));
         assert!(variables.contains("variable \"orders__api_token\""));
@@ -2400,7 +2724,8 @@ mod tests {
         project.meta.budget = Budget::Production;
         let result = render(&project);
         let providers = result.files.get("providers.tf").unwrap();
-        assert!(providers.contains("backend \"azurerm\" {}"));
+        assert!(providers.contains("backend \"azurerm\" {"));
+        assert!(providers.contains("use_azuread_auth = true"));
         let network = result.files.get("network.tf").unwrap();
         assert!(network.contains("resource \"azurerm_log_analytics_workspace\" \"main\""));
         assert!(has_attr_line(

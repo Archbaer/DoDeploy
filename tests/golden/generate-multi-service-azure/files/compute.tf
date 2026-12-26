@@ -6,6 +6,7 @@ resource "azurerm_container_app" "web" {
   revision_mode                = "Single"
 
   template {
+    min_replicas = 2
     container {
       name   = "web"
       image  = "nginx:1.27"
@@ -31,7 +32,10 @@ resource "azurerm_container_app" "api" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   revision_mode                = "Single"
 
+  depends_on = [azurerm_postgresql_flexible_server_database.pg, azurerm_private_endpoint.cache-redis]
+
   template {
+    min_replicas = 2
     container {
       name   = "api"
       image  = "ghcr.io/example/api:1.0"
@@ -57,8 +61,10 @@ resource "azurerm_container_app" "worker" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   revision_mode                = "Single"
 
+  depends_on = [azurerm_postgresql_flexible_server_database.pg, azurerm_private_endpoint.cache-redis]
+
   template {
-    min_replicas = 1
+    min_replicas = 2
     container {
       name   = "worker"
       image  = "ghcr.io/example/api:1.0"
@@ -76,7 +82,7 @@ resource "azurerm_container_app" "scheduler" {
   revision_mode                = "Single"
 
   template {
-    min_replicas = 1
+    min_replicas = 2
     container {
       name   = "scheduler"
       image  = "ghcr.io/example/api:1.0"
@@ -94,6 +100,7 @@ resource "azurerm_container_app" "admin" {
   revision_mode                = "Single"
 
   template {
+    min_replicas = 2
     container {
       name   = "admin"
       image  = "nginx:1.27"
@@ -120,7 +127,7 @@ resource "azurerm_container_app" "metrics" {
   revision_mode                = "Single"
 
   template {
-    min_replicas = 1
+    min_replicas = 2
     container {
       name   = "metrics"
       image  = "prom/prometheus:v2.53"
@@ -137,6 +144,7 @@ resource "azurerm_container_app" "proxy" {
   revision_mode                = "Single"
 
   template {
+    min_replicas = 2
     container {
       name   = "proxy"
       image  = "nginx:1.27"
@@ -163,7 +171,7 @@ resource "azurerm_container_app" "reports" {
   revision_mode                = "Single"
 
   template {
-    min_replicas = 1
+    min_replicas = 2
     container {
       name   = "reports"
       image  = "ghcr.io/example/reports:1.0"
@@ -180,7 +188,7 @@ resource "azurerm_container_app" "blob" {
   revision_mode                = "Single"
 
   template {
-    min_replicas = 1
+    min_replicas = 2
     container {
       name   = "blob"
       image  = "minio/minio:RELEASE.2024-07-16T23-46-41Z"

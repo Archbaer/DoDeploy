@@ -31,6 +31,13 @@ variable "db_password" {
   description = "Administrator password for managed databases — set via TF_VAR_db_password or a secrets backend"
 }
 
+variable "azure_legacy_container_apps" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Preserve an existing Consumption-only Container Apps environment and its undelegated subnet"
+}
+
 variable "api__api_token" {
   type        = string
   sensitive   = true

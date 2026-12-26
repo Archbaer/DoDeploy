@@ -36,7 +36,16 @@ resource "azurerm_subnet" "container_apps" {
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [cidrsubnet(var.vpc_cidr, 7, 0)]
 
-  # Consumption-only Container Apps environments need a /23 subnet; delegation applies to workload profiles.
+  dynamic "delegation" {
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {
+      name = "container-apps"
+      service_delegation {
+        name    = "Microsoft.App/environments"
+        actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+      }
+    }
+  }
 }
 
 resource "azurerm_subnet" "postgres" {
@@ -66,6 +75,26 @@ resource "azurerm_private_dns_zone_virtual_network_link" "postgres" {
   virtual_network_id    = azurerm_virtual_network.main.id
 }
 
+resource "azurerm_subnet" "private_endpoints" {
+  name                              = "${local.name_prefix}-private-endpoints"
+  resource_group_name               = azurerm_resource_group.main.name
+  virtual_network_name              = azurerm_virtual_network.main.name
+  address_prefixes                  = [cidrsubnet(var.vpc_cidr, 8, 4)]
+  private_endpoint_network_policies = "Disabled"
+}
+
+resource "azurerm_private_dns_zone" "redis" {
+  name                = "privatelink.redis.cache.windows.net"
+  resource_group_name = azurerm_resource_group.main.name
+}
+
+resource "azurerm_private_dns_zone_virtual_network_link" "redis" {
+  name                  = "${local.name_prefix}-redis-dns"
+  resource_group_name   = azurerm_resource_group.main.name
+  private_dns_zone_name = azurerm_private_dns_zone.redis.name
+  virtual_network_id    = azurerm_virtual_network.main.id
+}
+
 resource "azurerm_log_analytics_workspace" "main" {
   name                = "${local.name_prefix}-logs"
   location            = azurerm_resource_group.main.location
@@ -81,4 +110,13 @@ resource "azurerm_container_app_environment" "main" {
   infrastructure_subnet_id   = azurerm_subnet.container_apps.id
   logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+  zone_redundancy_enabled    = !var.azure_legacy_container_apps
+
+  dynamic "workload_profile" {
+    for_each = var.azure_legacy_container_apps ? [] : [1]
+    content {
+      name                  = "Consumption"
+      workload_profile_type = "Consumption"
+    }
+  }
 }

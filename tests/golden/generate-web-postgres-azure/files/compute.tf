@@ -37,3 +37,4 @@ resource "azurerm_container_app" "api" {
     }
   }
 }
+# TODO(dodeploy): service "api" secret env "DATABASE_URL" refers to Compose service "db"; supply the deployed connection value

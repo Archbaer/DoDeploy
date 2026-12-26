@@ -122,6 +122,15 @@ export function verifyTerraform(dir, options) {
                       : "synthetic-test-value",
     ]),
   );
+  if (options.provider === "azure") {
+    for (const name of names) {
+      if (name === "azure_legacy_container_apps") {
+        values[name] = false;
+      } else if (name.endsWith("_admin_password") || name.endsWith("_app_password")) {
+        values[name] = `Synthetic-Test-Password-123!-${name}`;
+      }
+    }
+  }
   writeFileSync(testPath, contract);
   writeFileSync(varsPath, JSON.stringify(values, null, 2));
   // Test-only files are deliberately retained for failure artifact inspection.

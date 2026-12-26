@@ -40,6 +40,8 @@ terraform plan
 
 `db_password` (and `redis_password` when Redis exists) have no defaults; set them or remove unused variables. AWS/Azure local/build images use rendered ECR/ACR paths (push images manually; comments provide guidance); GCP still uses `${service}_image` variables. Production budget adds a partial remote backend — pass `-backend-config` or switch backend as appropriate.
 
+For Azure production deployment, restricted database users, remote state, and upgrades of existing deployments, see [Azure deployment and migration](azure-migration.md).
+
 ## Write, preview, and error behavior
 
 - Normal generation writes all rendered files into `--out`; CLI result `files` lists written basenames.
