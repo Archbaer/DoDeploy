@@ -414,23 +414,53 @@ pub(super) fn protocol_str(protocol: Protocol) -> &'static str {
 pub(super) fn unit_image(unit: &crate::ir::ComputeUnit) -> String {
     if needs_ecr(unit) {
         let label = tf_name(&unit.name);
-        let tag = image_tag(unit.image.as_deref());
-        return format!("\"${{aws_ecr_repository.{label}.repository_url}}:{tag}\"");
+        let reference = ecr_image_reference(unit.image.as_deref());
+        return format!("\"${{aws_ecr_repository.{label}.repository_url}}{reference}\"");
     }
     quote(unit.image.as_deref().unwrap_or_default())
+}
+
+/// Suffix appended to an ECR repository URL, preserving any digest pin.
+pub(super) fn ecr_image_reference(image: Option<&str>) -> String {
+    if let Some((named, digest)) = image.and_then(|image| image.split_once('@')) {
+        let last = named.rsplit('/').next().unwrap_or(named);
+        let tag = last
+            .rsplit_once(':')
+            .map(|(_, tag)| tag)
+            .filter(|tag| !tag.is_empty());
+        return match tag {
+            Some(tag) => format!(
+                ":{}@{}",
+                escape_template_literal(tag),
+                escape_template_literal(digest)
+            ),
+            None => format!("@{}", escape_template_literal(digest)),
+        };
+    }
+    format!(":{}", escape_template_literal(image_tag(image)))
 }
 
 pub(super) fn needs_ecr(unit: &crate::ir::ComputeUnit) -> bool {
     let Some(image) = &unit.image else {
         return true;
     };
-    let explicit_registry = image
+    let registry = image
         .split_once('/')
-        .is_some_and(|(host, _)| host.contains('.') || host.contains(':') || host == "localhost");
-    if explicit_registry {
-        return false;
+        .map(|(host, _)| host)
+        .filter(|host| host.contains('.') || host.contains(':') || *host == "localhost");
+    if let Some(registry) = registry {
+        let host = registry.split(':').next().unwrap_or(registry);
+        return matches!(host, "localhost" | "127.0.0.1");
     }
-    image.contains('/') || unit.build_context.is_some()
+    let local_tag = image
+        .split('@')
+        .next()
+        .unwrap_or(image)
+        .rsplit('/')
+        .next()
+        .and_then(|last| last.rsplit_once(':'))
+        .is_some_and(|(_, tag)| tag == "local");
+    unit.build_context.is_some() || local_tag
 }
 
 pub(super) fn image_tag(image: Option<&str>) -> &str {
@@ -458,15 +488,16 @@ pub(super) fn truncate_label(label: &str, max_len: usize) -> String {
 }
 
 /// Raw HCL template body (without surrounding quotes) for a project/environment scoped name.
-pub(super) fn scoped_template(ir: &ProjectIR, suffix: &str, max_len: usize) -> String {
+pub(super) fn scoped_template(_ir: &ProjectIR, suffix: &str, max_len: usize) -> String {
     // Reserve two hyphens plus the longest validated environment value (8 chars).
     let available = max_len.saturating_sub(10).max(2);
     let suffix_label = tf_name(suffix);
     let suffix_cap = available.saturating_sub(1).max(1);
     let suffix_label = truncate_unique_suffix(&suffix_label, suffix_cap);
     let project_budget = available.saturating_sub(suffix_label.len()).max(1);
-    let project = truncate_label(&tf_name(&ir.meta.name), project_budget);
-    format!("{project}-${{var.environment}}-{suffix_label}")
+    format!(
+        "${{local.dodeploy_project_prefix[\"{project_budget}\"]}}-${{var.environment}}-{suffix_label}"
+    )
 }
 
 fn truncate_unique_suffix(label: &str, max_len: usize) -> String {
@@ -522,6 +553,7 @@ pub(super) fn secret_var_name(service: &str, key: &str) -> String {
             | "db_password"
             | "redis_password"
             | "alarm_email"
+            | "nat_gateway_per_az"
     ) {
         out.push_str("_secret");
     }

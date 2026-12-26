@@ -15,3 +15,21 @@ terraform {
 provider "aws" {
   region = var.region
 }
+
+locals {
+  # Normalize project_name in the same way as the generator.
+  dodeploy_project_clean = trim(replace(lower(var.project_name), "/[^a-z0-9]+/", "-"), "-")
+
+  dodeploy_project = var.project_name == "runtime" ? "runtime" : (
+    local.dodeploy_project_clean == "" ? "app" : (
+      can(regex("^[0-9]", local.dodeploy_project_clean)) ? "x-${local.dodeploy_project_clean}" : local.dodeploy_project_clean
+    )
+  )
+
+  dodeploy_project_prefix = {
+    for limit in [16, 19, 41, 107, 238, 239, 242, 482, 487] :
+    tostring(limit) => (
+      trim(substr(local.dodeploy_project, 0, limit), "-") != "" ? trim(substr(local.dodeploy_project, 0, limit), "-") : substr("app", 0, limit)
+    )
+  }
+}

@@ -3,7 +3,7 @@ data "aws_partition" "current" {}
 
 # AmazonECSTaskExecutionRolePolicy grants ECR image pull and CloudWatch Logs permissions.
 resource "aws_iam_role" "ecs_execution" {
-  name = "build-image-${var.environment}-ecs-execution"
+  name = "${local.dodeploy_project_prefix["41"]}-${var.environment}-ecs-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -20,14 +20,15 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "build-image-${var.environment}-cluster"
+  name = "${local.dodeploy_project_prefix["238"]}-${var.environment}-cluster"
 }
 resource "aws_cloudwatch_log_group" "api" {
-  name = "/ecs/build-image-${var.environment}-api"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-api"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 resource "aws_ecs_task_definition" "api" {
-  family                   = "build-image-${var.environment}-api"
+  family                   = "${local.dodeploy_project_prefix["242"]}-${var.environment}-api"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -50,7 +51,7 @@ resource "aws_ecs_task_definition" "api" {
   ])
 }
 resource "aws_ecs_service" "api" {
-  name            = "build-image-${var.environment}-api"
+  name            = "${local.dodeploy_project_prefix["242"]}-${var.environment}-api"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.api.arn
   desired_count   = 1

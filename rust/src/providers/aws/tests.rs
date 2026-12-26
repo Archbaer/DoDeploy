@@ -4,6 +4,33 @@ use crate::ir::{
     SecurityGroupRule, Source, StorageNode,
 };
 
+fn expand_default_names(text: &str, project: &str) -> String {
+    let project = tf_name(project);
+    let marker = r#"${local.dodeploy_project_prefix[""#;
+    let closing = r#""]}"#;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(index) = rest.find(marker) {
+        out.push_str(&rest[..index]);
+        rest = &rest[index + marker.len()..];
+        let end = rest.find(closing).expect("closing prefix expression");
+        let limit: usize = rest[..end].parse().expect("prefix length");
+        out.push_str(&truncate_label(&project, limit));
+        rest = &rest[end + closing.len()..];
+    }
+    out.push_str(rest);
+    out.replace("${local.dodeploy_project}", &project)
+}
+
+/// Existing tests verify the names produced by the default project_name.
+fn render(ir: &ProjectIR) -> RenderResult {
+    let mut result = super::render(ir);
+    for content in result.files.values_mut() {
+        *content = expand_default_names(content, &ir.meta.name);
+    }
+    result
+}
+
 fn attr_matches(text: &str, key: &str, fragment: &str) -> bool {
     text.lines().any(|line| {
         let Some((name, value)) = line.split_once('=') else {
@@ -191,7 +218,7 @@ fn render_single_web_emits_expected_files_and_sections() {
     assert!(result.files["variables.tf"].contains("variable \"certificate_arn\""));
     assert!(result.files["network.tf"].contains("resource \"aws_lb_listener\" \"web_8080\""));
     assert!(
-        result.files["network.tf"].contains("resource \"aws_security_group_rule\" \"ingress_0\"")
+        result.files["network.tf"].contains("resource \"aws_security_group_rule\" \"ingress\"")
     );
     assert!(result.files["compute.tf"].contains("resource \"aws_ecs_service\" \"web\""));
     assert!(
@@ -616,7 +643,7 @@ fn security_groups_keep_app_ingress_and_restrict_egress() {
     });
     let result = render(&ir);
     let network = &result.files["network.tf"];
-    assert!(network.contains("resource \"aws_security_group_rule\" \"ingress_0\""));
+    assert!(network.contains("resource \"aws_security_group_rule\" \"ingress\""));
     assert!(network.contains("source_security_group_id"));
     assert!(network.contains("aws_security_group.service_gateway.id"));
     assert!(attr_matches(network, "cidr_blocks", "[var.vpc_cidr]"));
@@ -943,9 +970,10 @@ fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
         .join("\n");
     assert!(!all.contains("/run/secrets/"));
     assert!(!all.contains("raw-secret"));
-    assert!(!all.contains("DATABASE_DSN_FILE"));
-    assert!(!all.contains("REDIS_DSN_FILE"));
     let compute = &result.files["compute.tf"];
+    assert!(!compute.contains("{ name = \"DATABASE_DSN_FILE\""));
+    assert!(!compute.contains("{ name = \"REDIS_DSN_FILE\""));
+    assert!(compute.contains(r#"TODO(dodeploy): "orders": file secret "DATABASE_DSN_FILE""#));
     assert!(compute.contains(
         "{ name = \"DATABASE_DSN\", valueFrom = aws_secretsmanager_secret.secret_orders_database_dsn.arn }"
     ));
@@ -961,7 +989,7 @@ fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
         "\"minishop-${var.environment}-secret-orders-database-dsn\""
     ));
     assert!(compute.contains(
-        "postgres://orders:${urlencode(var.db_password)}@${aws_db_instance.orders-db.address}:5432/orders?sslmode=require"
+        "postgres://dodeploy_app:${urlencode(random_password.app_orders-db.result)}@${aws_db_instance.orders-db.address}:5432/orders?sslmode=require"
     ));
     assert!(compute.contains(
         "rediss://:${urlencode(var.redis_password)}@${aws_elasticache_replication_group.redis.primary_endpoint_address}:6379/0"
@@ -979,7 +1007,15 @@ fn fargate_secrets_manager_injects_file_contracts_without_plain_paths() {
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| !diagnostic.message.contains("secret"))
+            .all(|diagnostic| !diagnostic.message.contains("raw-secret"))
+    );
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("file secret"))
+            .count(),
+        2
     );
 
     let mut runner = unit("web", ComputeKind::Web);
@@ -1043,7 +1079,11 @@ fn ecr_repositories_images_and_logging_for_local_builds() {
     assert!(compute.contains("\"${aws_ecr_repository.worker.repository_url}:latest\""));
     assert!(compute.contains("\"ghcr.io/acme/api:2.1.0\""));
     assert!(compute.contains("resource \"aws_cloudwatch_log_group\" \"proxy\""));
-    assert!(compute.contains("name = \"/ecs/minishop-${var.environment}-proxy\""));
+    assert!(attr_matches(
+        compute,
+        "name",
+        "\"/ecs/minishop-${var.environment}-proxy\""
+    ));
     assert!(compute.contains("logDriver = \"awslogs\""));
     assert!(compute.contains("aws_cloudwatch_log_group.proxy.name"));
     assert!(compute.contains("\"awslogs-stream-prefix\" = \"ecs\""));
@@ -1089,12 +1129,12 @@ fn production_controls_alarms_naming_and_s3_backend() {
     ir.meta.budget = Budget::Production;
     let result = render(&ir);
     let providers = &result.files["providers.tf"];
-    assert!(providers.contains("backend \"s3\" {}"));
+    assert!(providers.contains("backend \"s3\" {\n    encrypt = true\n  }"));
     assert!(providers.contains("hashicorp/random"));
     let variables = &result.files["variables.tf"];
     assert!(variables.contains("variable \"environment\""));
     assert!(variables.contains("validation"));
-    assert!(variables.contains("default     = \"dev\""));
+    assert!(variables.contains("default     = \"prod\""));
     let network = &result.files["network.tf"];
     assert!(attr_matches(
         network,
@@ -1173,8 +1213,10 @@ fn scoped_names_avoid_truncation_collisions_and_reserved_vars() {
     let first = scoped_template(&ir, "tg-orders-service_8080", 32);
     let second = scoped_template(&ir, "tg-orders-service_8081", 32);
     assert_ne!(first, second);
-    let rendered_first = first.replace("${var.environment}", "dev");
-    let rendered_second = second.replace("${var.environment}", "dev");
+    let rendered_first =
+        expand_default_names(&first, &ir.meta.name).replace("${var.environment}", "dev");
+    let rendered_second =
+        expand_default_names(&second, &ir.meta.name).replace("${var.environment}", "dev");
     assert!(rendered_first.len() <= 32, "{rendered_first}");
     assert!(rendered_second.len() <= 32, "{rendered_second}");
     assert_eq!(secret_var_name("db", "password"), "db_password_secret");

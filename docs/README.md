@@ -14,6 +14,7 @@ Current state: the Rust CLI in `rust/` is the implementation; package version is
 | Drive DoDeploy from an LLM/agent | [agent-guide.md](agent-guide.md) |
 | Interactive TTY and NDJSON interview behavior | [interview.md](interview.md) |
 | Provider recommendations, renderer mappings, limitations | [providers.md](providers.md) |
+| AWS deployment and migration | [aws.md](aws.md) |
 | Files, resources, variables, TODO/deferred behavior | [generated-terraform.md](generated-terraform.md) |
 | Pipeline, IR, module layout, parity design | [architecture.md](architecture.md) |
 | Test layers, Terraform verification, golden parity | [testing.md](testing.md) |

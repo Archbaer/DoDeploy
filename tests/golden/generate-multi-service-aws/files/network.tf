@@ -89,7 +89,7 @@ resource "aws_route_table_association" "private_b" {
 }
 # Public web routes serve HTTP unless certificate_arn is set; multiple routes keep HTTPS on each unique Compose host port (ALB cannot bind multiple listeners to 443). Review app auth/WAF before production.
 resource "aws_security_group" "alb" {
-  name   = "large-stack-${var.environment}-alb-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-alb-sg"
   vpc_id = aws_vpc.main.id
   dynamic "ingress" {
     for_each = [8080, 8081, 8082, 8083]
@@ -109,7 +109,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_lb" "main" {
-  name               = "large-stack-${var.environment}-alb"
+  name               = "${local.dodeploy_project_prefix["19"]}-${var.environment}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = [aws_subnet.public_a.id, aws_subnet.public_b.id]
@@ -117,7 +117,7 @@ resource "aws_lb" "main" {
 }
 
 resource "aws_lb_target_group" "web" {
-  name        = "large-stack-${var.environment}-tg-web"
+  name        = "${local.dodeploy_project_prefix["16"]}-${var.environment}-tg-web"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -160,7 +160,7 @@ resource "aws_lb_listener" "web_8080_https" {
 }
 
 resource "aws_lb_target_group" "api" {
-  name        = "large-stack-${var.environment}-tg-api"
+  name        = "${local.dodeploy_project_prefix["16"]}-${var.environment}-tg-api"
   port        = 8080
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -203,7 +203,7 @@ resource "aws_lb_listener" "api_8081_https" {
 }
 
 resource "aws_lb_target_group" "admin" {
-  name        = "large-stack-${var.environment}-tg-admin"
+  name        = "${local.dodeploy_project_prefix["14"]}-${var.environment}-tg-admin"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -246,7 +246,7 @@ resource "aws_lb_listener" "admin_8082_https" {
 }
 
 resource "aws_lb_target_group" "proxy" {
-  name        = "large-stack-${var.environment}-tg-proxy"
+  name        = "${local.dodeploy_project_prefix["14"]}-${var.environment}-tg-proxy"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -288,7 +288,7 @@ resource "aws_lb_listener" "proxy_8083_https" {
   }
 }
 resource "aws_security_group" "service_web" {
-  name   = "large-stack-${var.environment}-web-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-web-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -305,7 +305,7 @@ resource "aws_security_group" "service_web" {
 }
 
 resource "aws_security_group" "service_api" {
-  name   = "large-stack-${var.environment}-api-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-api-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -322,7 +322,7 @@ resource "aws_security_group" "service_api" {
 }
 
 resource "aws_security_group" "service_worker" {
-  name   = "large-stack-${var.environment}-worker-sg"
+  name   = "${local.dodeploy_project_prefix["236"]}-${var.environment}-worker-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -339,7 +339,7 @@ resource "aws_security_group" "service_worker" {
 }
 
 resource "aws_security_group" "service_scheduler" {
-  name   = "large-stack-${var.environment}-scheduler-sg"
+  name   = "${local.dodeploy_project_prefix["233"]}-${var.environment}-scheduler-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -356,7 +356,7 @@ resource "aws_security_group" "service_scheduler" {
 }
 
 resource "aws_security_group" "service_admin" {
-  name   = "large-stack-${var.environment}-admin-sg"
+  name   = "${local.dodeploy_project_prefix["237"]}-${var.environment}-admin-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -373,7 +373,7 @@ resource "aws_security_group" "service_admin" {
 }
 
 resource "aws_security_group" "service_metrics" {
-  name   = "large-stack-${var.environment}-metrics-sg"
+  name   = "${local.dodeploy_project_prefix["235"]}-${var.environment}-metrics-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -390,7 +390,7 @@ resource "aws_security_group" "service_metrics" {
 }
 
 resource "aws_security_group" "service_proxy" {
-  name   = "large-stack-${var.environment}-proxy-sg"
+  name   = "${local.dodeploy_project_prefix["237"]}-${var.environment}-proxy-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -407,7 +407,7 @@ resource "aws_security_group" "service_proxy" {
 }
 
 resource "aws_security_group" "service_reports" {
-  name   = "large-stack-${var.environment}-reports-sg"
+  name   = "${local.dodeploy_project_prefix["235"]}-${var.environment}-reports-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -424,7 +424,7 @@ resource "aws_security_group" "service_reports" {
 }
 
 resource "aws_security_group" "service_blob" {
-  name   = "large-stack-${var.environment}-blob-sg"
+  name   = "${local.dodeploy_project_prefix["238"]}-${var.environment}-blob-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -441,7 +441,7 @@ resource "aws_security_group" "service_blob" {
 }
 
 resource "aws_security_group" "service_pg" {
-  name   = "large-stack-${var.environment}-pg-sg"
+  name   = "${local.dodeploy_project_prefix["240"]}-${var.environment}-pg-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -458,7 +458,7 @@ resource "aws_security_group" "service_pg" {
 }
 
 resource "aws_security_group" "service_cache" {
-  name   = "large-stack-${var.environment}-cache-sg"
+  name   = "${local.dodeploy_project_prefix["237"]}-${var.environment}-cache-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -474,79 +474,66 @@ resource "aws_security_group" "service_cache" {
   }
 }
 
-resource "aws_security_group_rule" "ingress_0" {
+resource "aws_security_group_rule" "ingress" {
+  for_each = {
+    "alb|service_web|80"                = { source = aws_security_group.alb.id, destination = aws_security_group.service_web.id, port = 80 }
+    "alb|service_api|8080"              = { source = aws_security_group.alb.id, destination = aws_security_group.service_api.id, port = 8080 }
+    "alb|service_admin|80"              = { source = aws_security_group.alb.id, destination = aws_security_group.service_admin.id, port = 80 }
+    "alb|service_proxy|80"              = { source = aws_security_group.alb.id, destination = aws_security_group.service_proxy.id, port = 80 }
+    "service_api|service_pg|5432"       = { source = aws_security_group.service_api.id, destination = aws_security_group.service_pg.id, port = 5432 }
+    "service_api|service_cache|6379"    = { source = aws_security_group.service_api.id, destination = aws_security_group.service_cache.id, port = 6379 }
+    "service_worker|service_pg|5432"    = { source = aws_security_group.service_worker.id, destination = aws_security_group.service_pg.id, port = 5432 }
+    "service_worker|service_cache|6379" = { source = aws_security_group.service_worker.id, destination = aws_security_group.service_cache.id, port = 6379 }
+  }
   type                     = "ingress"
-  from_port                = 80
-  to_port                  = 80
+  from_port                = each.value.port
+  to_port                  = each.value.port
   protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_web.id
+  source_security_group_id = each.value.source
+  security_group_id        = each.value.destination
 }
 
-resource "aws_security_group_rule" "ingress_1" {
-  type                     = "ingress"
-  from_port                = 8080
-  to_port                  = 8080
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_api.id
+moved {
+  from = aws_security_group_rule.ingress_0
+  to   = aws_security_group_rule.ingress["alb|service_web|80"]
 }
 
-resource "aws_security_group_rule" "ingress_2" {
-  type                     = "ingress"
-  from_port                = 80
-  to_port                  = 80
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_admin.id
+moved {
+  from = aws_security_group_rule.ingress_1
+  to   = aws_security_group_rule.ingress["alb|service_api|8080"]
 }
 
-resource "aws_security_group_rule" "ingress_3" {
-  type                     = "ingress"
-  from_port                = 80
-  to_port                  = 80
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_proxy.id
+moved {
+  from = aws_security_group_rule.ingress_2
+  to   = aws_security_group_rule.ingress["alb|service_admin|80"]
 }
 
-resource "aws_security_group_rule" "ingress_4" {
-  type                     = "ingress"
-  from_port                = 5432
-  to_port                  = 5432
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_api.id
-  security_group_id        = aws_security_group.service_pg.id
+moved {
+  from = aws_security_group_rule.ingress_3
+  to   = aws_security_group_rule.ingress["alb|service_proxy|80"]
 }
 
-resource "aws_security_group_rule" "ingress_5" {
-  type                     = "ingress"
-  from_port                = 6379
-  to_port                  = 6379
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_api.id
-  security_group_id        = aws_security_group.service_cache.id
+moved {
+  from = aws_security_group_rule.ingress_4
+  to   = aws_security_group_rule.ingress["service_api|service_pg|5432"]
 }
 
-resource "aws_security_group_rule" "ingress_6" {
-  type                     = "ingress"
-  from_port                = 5432
-  to_port                  = 5432
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_worker.id
-  security_group_id        = aws_security_group.service_pg.id
+moved {
+  from = aws_security_group_rule.ingress_5
+  to   = aws_security_group_rule.ingress["service_api|service_cache|6379"]
 }
 
-resource "aws_security_group_rule" "ingress_7" {
-  type                     = "ingress"
-  from_port                = 6379
-  to_port                  = 6379
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_worker.id
-  security_group_id        = aws_security_group.service_cache.id
+moved {
+  from = aws_security_group_rule.ingress_6
+  to   = aws_security_group_rule.ingress["service_worker|service_pg|5432"]
+}
+
+moved {
+  from = aws_security_group_rule.ingress_7
+  to   = aws_security_group_rule.ingress["service_worker|service_cache|6379"]
 }
 resource "aws_service_discovery_private_dns_namespace" "main" {
-  name = "large-stack.local"
+  name = "${local.dodeploy_project}.local"
   vpc  = aws_vpc.main.id
 }
 

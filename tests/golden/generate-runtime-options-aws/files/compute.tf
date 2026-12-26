@@ -3,7 +3,7 @@ data "aws_partition" "current" {}
 
 # AmazonECSTaskExecutionRolePolicy grants ECR image pull and CloudWatch Logs permissions.
 resource "aws_iam_role" "ecs_execution" {
-  name = "runtime-${var.environment}-ecs-execution"
+  name = "${local.dodeploy_project_prefix["41"]}-${var.environment}-ecs-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -20,7 +20,7 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 }
 
 resource "aws_iam_role_policy" "ecs_secrets" {
-  name = "runtime-${var.environment}-ecs-secrets"
+  name = "${local.dodeploy_project_prefix["107"]}-${var.environment}-ecs-secrets"
   role = aws_iam_role.ecs_execution.name
   policy = jsonencode({
     Version = "2012-10-17"
@@ -35,10 +35,10 @@ resource "aws_iam_role_policy" "ecs_secrets" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "runtime-${var.environment}-cluster"
+  name = "${local.dodeploy_project_prefix["238"]}-${var.environment}-cluster"
 }
 resource "aws_secretsmanager_secret" "secret_api_api_token" {
-  name = "runtime-${var.environment}-secret-api-api-token"
+  name = "${local.dodeploy_project_prefix["482"]}-${var.environment}-secret-api-api-token"
 }
 
 resource "aws_secretsmanager_secret_version" "secret_api_api_token" {
@@ -46,11 +46,12 @@ resource "aws_secretsmanager_secret_version" "secret_api_api_token" {
   secret_string = var.api_API_TOKEN
 }
 resource "aws_cloudwatch_log_group" "api" {
-  name = "/ecs/runtime-${var.environment}-api"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-api"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 resource "aws_ecs_task_definition" "api" {
-  family                   = "runtime-${var.environment}-api"
+  family                   = "${local.dodeploy_project_prefix["242"]}-${var.environment}-api"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -82,7 +83,7 @@ resource "aws_ecs_task_definition" "api" {
   depends_on = [aws_secretsmanager_secret_version.secret_api_api_token]
 }
 resource "aws_ecs_service" "api" {
-  name            = "runtime-${var.environment}-api"
+  name            = "${local.dodeploy_project_prefix["242"]}-${var.environment}-api"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.api.arn
   desired_count   = 1
@@ -91,7 +92,7 @@ resource "aws_ecs_service" "api" {
     enable   = true
     rollback = true
   }
-  depends_on = [aws_iam_role_policy_attachment.ecs_execution, aws_route_table_association.private_a, aws_route_table_association.private_b, aws_iam_role_policy.ecs_secrets]
+  depends_on = [aws_iam_role_policy_attachment.ecs_execution, aws_route_table_association.private_a, aws_route_table_association.private_b, aws_iam_role_policy.ecs_secrets, aws_secretsmanager_secret_version.secret_api_api_token]
 
   network_configuration {
     subnets          = [aws_subnet.private_a.id, aws_subnet.private_b.id]
@@ -105,31 +106,3 @@ resource "aws_ecs_service" "api" {
     container_port   = 8080
   }
 }
-resource "aws_sns_topic" "alerts" {
-  name = "runtime-${var.environment}-alerts"
-}
-
-resource "aws_sns_topic_subscription" "email" {
-  count     = var.alarm_email == "" ? 0 : 1
-  topic_arn = aws_sns_topic.alerts.arn
-  protocol  = "email"
-  endpoint  = var.alarm_email
-}
-
-resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
-  alarm_name          = "runtime-${var.environment}-alb-5xx"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "HTTPCode_ELB_5XX_Count"
-  namespace           = "AWS/ApplicationELB"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 10
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "ALB 5xx responses"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  dimensions = {
-    LoadBalancer = aws_lb.main.arn_suffix
-  }
-}
-

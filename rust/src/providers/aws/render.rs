@@ -117,7 +117,12 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
             ));
         }
     }
-    if !routes.is_empty() && dup_error.is_none() {
+    if !routes.is_empty() && dup_error.is_none() && ir.meta.budget == Budget::Production {
+        diagnostics.push(Diagnostic::warning(
+            DiagnosticStage::Render,
+            "production public web routes require var.certificate_arn; the ALB provides no application-level auth or AWS WAF; review app auth/WAF before production exposure".to_string(),
+        ));
+    } else if !routes.is_empty() && dup_error.is_none() {
         diagnostics.push(Diagnostic::warning(
             DiagnosticStage::Render,
             "public web routes listen on HTTP unless var.certificate_arn is set — TLS is not guaranteed by default, and the ALB provides no application-level auth or AWS WAF; configure certificate_arn and review app auth/WAF before production exposure".to_string(),
@@ -174,12 +179,12 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
     let network = if dup_error.is_some() {
         render_sections(vec![
             ("vpc".to_string(), Ok(vpc_section())),
-            ("routing".to_string(), Ok(routing_section())),
+            ("routing".to_string(), Ok(routing_section(ir))),
         ])
     } else {
         render_sections(vec![
             ("vpc".to_string(), Ok(vpc_section())),
-            ("routing".to_string(), Ok(routing_section())),
+            ("routing".to_string(), Ok(routing_section(ir))),
             ("alb".to_string(), Ok(alb_section(ir))),
             ("security-groups".to_string(), Ok(sg_section(ir))),
             ("service-discovery".to_string(), Ok(discovery_section(ir))),
@@ -285,6 +290,33 @@ pub(super) fn render_impl(ir: &ProjectIR) -> RenderResult {
             },
         );
     }
+
+    if dup_error.is_none() {
+        let notes = collect_notes(ir);
+        diagnostics.extend(notes.diagnostics);
+        for (name, lines) in [
+            ("compute.tf", notes.compute),
+            ("data.tf", notes.data),
+            ("network.tf", notes.network),
+        ] {
+            if !lines.is_empty()
+                && let Some(file) = files.get_mut(name)
+            {
+                if !file.ends_with('\n') {
+                    file.push('\n');
+                }
+                file.push_str(&lines.join("\n"));
+                file.push('\n');
+            }
+        }
+    }
+    if let Some(compute) = files.get_mut("compute.tf")
+        && !compute.is_empty()
+        && !compute.ends_with('\n')
+    {
+        compute.push('\n');
+    }
+    add_naming_locals(ir, &mut files);
 
     RenderResult {
         files: align_files(files),

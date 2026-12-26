@@ -128,6 +128,32 @@ export function verifyTerraform(dir, options) {
                       : "synthetic-test-value",
     ]),
   );
+  if (options.provider === "aws") {
+    // AWS requires distinct credentials for separate managed datastores.
+    if ("redis_password" in values) {
+      values.redis_password = "Synthetic-Redis-Password-123!";
+    }
+    names.forEach((name, index) => {
+      if (
+        name.endsWith("_admin_password") ||
+        (name.endsWith("_redis_password") && name !== "redis_password")
+      ) {
+        values[name] = `Synthetic-Distinct-Password-${index}!`;
+      }
+    });
+    const production = /variable\s+"nat_gateway_per_az"/.test(variableSource);
+    if (production) {
+      delete values.environment;
+      delete values.nat_gateway_per_az;
+      if (/variable\s+"certificate_arn"\s*\{[^}]*nullable\s*=\s*false/.test(variableSource)) {
+        values.certificate_arn =
+          "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012";
+      }
+      if (/variable\s+"alarm_email"\s*\{[^}]*nullable\s*=\s*false/.test(variableSource)) {
+        values.alarm_email = "alerts@example.test";
+      }
+    }
+  }
   for (const [name, value] of Object.entries(options.variables ?? {})) {
     if (!names.includes(name)) {
       throw new Error(`cannot override undeclared Terraform variable: ${name}`);

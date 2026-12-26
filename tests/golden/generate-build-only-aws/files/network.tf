@@ -88,7 +88,7 @@ resource "aws_route_table_association" "private_b" {
   route_table_id = aws_route_table.private.id
 }
 resource "aws_security_group" "service_api" {
-  name   = "build-only-${var.environment}-api-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-api-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0

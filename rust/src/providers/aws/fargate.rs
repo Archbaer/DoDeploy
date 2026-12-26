@@ -158,22 +158,16 @@ fn port_mappings(unit: &ComputeUnit) -> Option<String> {
 }
 
 fn container_environment(ir: &ProjectIR, unit: &ComputeUnit) -> String {
-    let service_names: Vec<String> = ir.compute.iter().map(|item| item.name.clone()).collect();
-    let namespace = format!("{}.local", tf_name(&ir.meta.name));
     let mut env_lines = Vec::new();
     for (key, value) in &unit.env {
         if unit.secrets.contains(key) || crate::topology::secret_file_base(key, value).is_some() {
             continue;
         }
-        let value = if ir.network.service_discovery {
-            rewrite_service_url(value, &unit.name, &service_names, &namespace)
-        } else {
-            value.to_string()
-        };
+        let value = translate_env(ir, unit, key, value);
         env_lines.push(format!(
             "        {{ name = {}, value = {} }},",
             quote(key),
-            quote(&value)
+            value.hcl()
         ));
     }
     if env_lines.is_empty() {
@@ -224,8 +218,13 @@ pub(super) fn logging_section(ir: &ProjectIR) -> String {
             let unit = &ir.compute[unit_idx];
             let label = tf_name(&unit.name);
             let name = scoped_template(ir, &label, 500);
+            let retention = match ir.meta.budget {
+                Budget::Cheapest => 7,
+                Budget::Balanced => 14,
+                Budget::Production => 30,
+            };
             format!(
-                "resource \"aws_cloudwatch_log_group\" \"{label}\" {{\n  name = \"/ecs/{name}\"\n  tags = {{ Project = var.project_name }}\n}}"
+                "resource \"aws_cloudwatch_log_group\" \"{label}\" {{\n  name = \"/ecs/{name}\"\n  retention_in_days = {retention}\n  tags = {{ Project = var.project_name }}\n}}"
             )
         })
         .collect::<Vec<_>>()
@@ -244,7 +243,7 @@ pub(super) fn ecr_section(ir: &ProjectIR) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "# Build and push local images to ECR before applying:\n#   aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com\n#   docker build -t <repository_url>:<tag> <context> && docker push <repository_url>:<tag>\n",
+        "# Two-stage deployment: first create the ECR repositories with terraform apply -target=<repository address>,\n# then build and push the images, and finally run terraform apply for the complete configuration.\n#   aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com\n#   docker build -t <repository_url>:<tag> <context> && docker push <repository_url>:<tag>\n",
     );
     for &unit_idx in &units {
         let unit = &ir.compute[unit_idx];
@@ -255,6 +254,12 @@ pub(super) fn ecr_section(ir: &ProjectIR) -> String {
             "# {label}: push image tag {tag} from build context {}\n",
             context.replace('\n', " ")
         ));
+        if ir.meta.budget == Budget::Production {
+            out.push_str(&format!(
+                "# TODO(dodeploy): create aws_ecr_repository.{label} first, then build and push the image for {} before applying the remaining resources\n",
+                json_string(&unit.name)
+            ));
+        }
         out.push_str(&format!(
             "resource \"aws_ecr_repository\" \"{label}\" {{\n  name                 = {}\n  image_tag_mutability = \"IMMUTABLE\"\n  image_scanning_configuration {{\n    scan_on_push = true\n  }}\n}}\n",
             scoped_name(ir, &label, 256)
@@ -278,7 +283,20 @@ pub(super) fn secrets_section(ir: &ProjectIR) -> String {
         .join("\n\n")
 }
 
+pub(super) fn has_monitoring(ir: &ProjectIR) -> bool {
+    !public_routes(ir).is_empty()
+        || ir.datastores.iter().any(|datastore| {
+            matches!(
+                datastore.engine,
+                DatastoreEngine::Postgres | DatastoreEngine::Mysql
+            )
+        })
+}
+
 pub(super) fn monitoring_section(ir: &ProjectIR) -> String {
+    if ir.meta.budget != Budget::Production {
+        return String::new();
+    }
     let routes = public_routes(ir);
     let relational: Vec<&Datastore> = ir
         .datastores
@@ -316,49 +334,80 @@ pub(super) fn monitoring_section(ir: &ProjectIR) -> String {
 pub(super) fn secret_specs(ir: &ProjectIR) -> Vec<SecretSpec> {
     let mut specs = Vec::new();
     let mut used_labels: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
     for unit_idx in fargate_unit_indices(ir) {
         let unit = &ir.compute[unit_idx];
-        for key in &unit.secrets {
-            let mut spec = build_secret_spec(ir, unit_idx, key);
-            let base_label = spec.label.clone();
-            let mut suffix = 2;
-            while used_labels.contains(&spec.label) {
-                spec.label = format!("{base_label}_{suffix}");
-                suffix += 1;
+        let mut emitted: Vec<&str> = Vec::new();
+        for key in unit_secret_keys(unit) {
+            let name = effective_secret_name(unit, key);
+            if emitted.contains(&name) {
+                continue;
             }
-            used_labels.push(spec.label.clone());
-            specs.push(spec);
+            emitted.push(name);
+            entries.push(build_secret_spec(ir, unit_idx, key));
         }
+    }
+
+    // Reserve every original variable name so a disambiguated name cannot take
+    // the name of a later, distinct secret.
+    let mut reserved: Vec<String> = entries
+        .iter()
+        .filter_map(|spec| spec.var_name.clone())
+        .collect();
+    reserved.extend(fixed_variables().iter().map(|name| name.to_string()));
+    for datastore in &ir.datastores {
+        reserved.push(admin_password_var(ir, datastore));
+    }
+    let mut used_vars: Vec<String> = Vec::new();
+
+    for mut spec in entries {
+        let base_label = spec.label.clone();
+        let mut suffix = 2;
+        while used_labels.contains(&spec.label) {
+            spec.label = format!("{base_label}_{suffix}");
+            suffix += 1;
+        }
+        used_labels.push(spec.label.clone());
+
+        if let Some(base) = spec.var_name.clone() {
+            let datastore_collision = ir
+                .datastores
+                .iter()
+                .any(|datastore| admin_password_var(ir, datastore) == base)
+                || fixed_variables().contains(&base.as_str());
+            let mut name = base.clone();
+            if used_vars.contains(&name) || datastore_collision {
+                let mut suffix = 2;
+                loop {
+                    name = format!("{base}_{suffix}");
+                    if !used_vars.contains(&name) && !reserved.contains(&name) {
+                        break;
+                    }
+                    suffix += 1;
+                }
+            }
+            used_vars.push(name.clone());
+            spec.value_expr = format!("var.{name}");
+            spec.var_name = Some(name);
+        }
+        specs.push(spec);
     }
     specs
 }
 
 fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
     let unit = &ir.compute[unit_idx];
-    let env_name = unit
-        .env
-        .get(key)
-        .and_then(|value| crate::topology::secret_file_base(key, value))
-        .map(str::to_string)
-        .unwrap_or_else(|| key.to_string());
+    let env_name = effective_secret_name(unit, key).to_string();
     let label = secret_resource_label(&unit.name, &env_name);
-    if env_name.eq_ignore_ascii_case("DATABASE_DSN")
-        && let Some(datastore) = relational_datastore(ir)
-    {
-        return SecretSpec {
-            unit_idx,
-            value_expr: database_dsn_expr(ir, datastore),
-            env_name,
-            label,
-            var_name: None,
+    if let Some(Ok(resolved)) = resolve_connection(ir, unit, key) {
+        let value_expr = if resolved.datastore.engine == DatastoreEngine::Redis {
+            redis_dsn_expr(ir, resolved.datastore, resolved.redis_index.unwrap_or(0))
+        } else {
+            database_dsn_expr(ir, resolved.datastore)
         };
-    }
-    if env_name.eq_ignore_ascii_case("REDIS_DSN")
-        && let Some(datastore) = redis_datastore(ir)
-    {
         return SecretSpec {
             unit_idx,
-            value_expr: redis_dsn_expr(datastore),
+            value_expr,
             env_name,
             label,
             var_name: None,
@@ -374,26 +423,11 @@ fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
     }
 }
 
-fn relational_datastore(ir: &ProjectIR) -> Option<&Datastore> {
-    ir.datastores.iter().find(|datastore| {
-        matches!(
-            datastore.engine,
-            DatastoreEngine::Postgres | DatastoreEngine::Mysql
-        )
-    })
-}
-
-fn redis_datastore(ir: &ProjectIR) -> Option<&Datastore> {
-    ir.datastores
-        .iter()
-        .find(|datastore| datastore.engine == DatastoreEngine::Redis)
-}
-
 fn database_dsn_expr(ir: &ProjectIR, datastore: &Datastore) -> String {
     let label = tf_name(&datastore.name);
     let identity = database_identity(ir, datastore);
-    let username =
-        escape_template_literal(&identity.username.unwrap_or_else(|| "dodeploy".to_string()));
+    let username = escape_template_literal(&application_username(ir, datastore));
+    let password = application_password(datastore);
     let postgres = datastore.engine == DatastoreEngine::Postgres;
     let database = identity
         .database
@@ -401,54 +435,21 @@ fn database_dsn_expr(ir: &ProjectIR, datastore: &Datastore) -> String {
     let database = escape_template_literal(&database);
     if postgres {
         format!(
-            "\"postgres://{username}:${{urlencode(var.db_password)}}@${{aws_db_instance.{label}.address}}:5432/{database}?sslmode=require\""
+            "\"postgres://{username}:${{urlencode({password})}}@${{aws_db_instance.{label}.address}}:5432/{database}?sslmode=require\""
         )
     } else {
         format!(
-            "\"mysql://{username}:${{urlencode(var.db_password)}}@${{aws_db_instance.{label}.address}}:3306/{database}\""
+            "\"mysql://{username}:${{urlencode({password})}}@${{aws_db_instance.{label}.address}}:3306/{database}\""
         )
     }
 }
 
-fn redis_dsn_expr(datastore: &Datastore) -> String {
+fn redis_dsn_expr(ir: &ProjectIR, datastore: &Datastore, index: u16) -> String {
     let label = tf_name(&datastore.name);
+    let password = admin_password_var(ir, datastore);
     format!(
-        "\"rediss://:${{urlencode(var.redis_password)}}@${{aws_elasticache_replication_group.{label}.primary_endpoint_address}}:6379/0\""
+        "\"rediss://:${{urlencode(var.{password})}}@${{aws_elasticache_replication_group.{label}.primary_endpoint_address}}:6379/{index}\""
     )
-}
-
-pub(super) fn rewrite_service_url(
-    value: &str,
-    self_name: &str,
-    names: &[String],
-    namespace: &str,
-) -> String {
-    let Some(parsed) = crate::topology::parse_url(value) else {
-        return value.to_string();
-    };
-    if parsed.host == self_name || !names.iter().any(|name| name == parsed.host) {
-        return value.to_string();
-    }
-    let host = parsed.host;
-    let Some(scheme_end) = value.find("://") else {
-        return value.to_string();
-    };
-    let authority_start = scheme_end + 3;
-    let rest = &value[authority_start..];
-    let authority_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_len];
-    let host_offset = authority.rfind('@').map_or(0, |index| index + 1);
-    let after_host = &authority[host_offset..];
-    if !after_host.starts_with(host) {
-        return value.to_string();
-    }
-    let tail = &after_host[host.len()..];
-    if !tail.is_empty() && !tail.starts_with(':') {
-        return value.to_string();
-    }
-    let start = authority_start + host_offset;
-    let end = start + host.len();
-    format!("{}{}.{}{}", &value[..start], host, namespace, &value[end..])
 }
 
 pub(super) fn stateful_section(ir: &ProjectIR) -> Result<String, String> {
@@ -512,8 +513,44 @@ pub(super) fn ecs_service_section(ir: &ProjectIR) -> String {
             if specs.iter().any(|spec| spec.unit_idx == unit_idx) {
                 dependencies.push("aws_iam_role_policy.ecs_secrets".to_string());
             }
+            for spec in specs.iter().filter(|spec| spec.unit_idx == unit_idx) {
+                unique_push(
+                    &mut dependencies,
+                    &format!("aws_secretsmanager_secret_version.{}", spec.label),
+                );
+            }
+            let references = referenced_connections(ir, unit);
+            for datastore in &ir.datastores {
+                if references.iter().any(|(name, _)| name == &datastore.name) {
+                    unique_push(&mut dependencies, &datastore_resource(datastore));
+                    if !matches!(
+                        datastore.engine,
+                        DatastoreEngine::Postgres
+                            | DatastoreEngine::Mysql
+                            | DatastoreEngine::Redis
+                    ) {
+                        unique_push(
+                            &mut dependencies,
+                            &format!("aws_docdb_cluster_instance.{}", tf_name(&datastore.name)),
+                        );
+                    }
+                }
+            }
+            if ingress_rules(ir)
+                .iter()
+                .any(|(from, _, _)| from == &format!("service_{label}"))
+            {
+                dependencies.push("aws_security_group_rule.ingress".to_string());
+            }
+            let desired_count = if ir.meta.budget == Budget::Production
+                && unit.kind != ComputeKind::Cron
+            {
+                2
+            } else {
+                1
+            };
             let mut out = format!(
-                "resource \"aws_ecs_service\" \"{label}\" {{\n  name            = {}\n  cluster         = aws_ecs_cluster.main.id\n  task_definition = aws_ecs_task_definition.{label}.arn\n  desired_count   = 1\n  launch_type     = \"FARGATE\"\n  deployment_circuit_breaker {{\n    enable   = true\n    rollback = true\n  }}\n  depends_on = [{}]\n\n  network_configuration {{\n    subnets         = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n    security_groups = [aws_security_group.service_{label}.id]\n    assign_public_ip = false\n  }}\n",
+                "resource \"aws_ecs_service\" \"{label}\" {{\n  name            = {}\n  cluster         = aws_ecs_cluster.main.id\n  task_definition = aws_ecs_task_definition.{label}.arn\n  desired_count   = {desired_count}\n  launch_type     = \"FARGATE\"\n  deployment_circuit_breaker {{\n    enable   = true\n    rollback = true\n  }}\n  depends_on = [{}]\n\n  network_configuration {{\n    subnets         = [aws_subnet.private_a.id, aws_subnet.private_b.id]\n    security_groups = [aws_security_group.service_{label}.id]\n    assign_public_ip = false\n  }}\n",
                 scoped_name(ir, &label, 255),
                 dependencies.join(", ")
             );

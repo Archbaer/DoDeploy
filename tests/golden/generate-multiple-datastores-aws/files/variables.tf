@@ -35,6 +35,10 @@ variable "db_password" {
   type        = string
   sensitive   = true
   description = "Master password for managed databases — set via TF_VAR_db_password or a secrets backend"
+  validation {
+    condition     = length(var.db_password) >= 8 && length(var.db_password) <= 128 && can(regex("^[ -~]+$", var.db_password)) && !strcontains(var.db_password, "/") && !strcontains(var.db_password, "\"") && !strcontains(var.db_password, "@")
+    error_message = "db_password must contain 8-128 printable ASCII characters and must not contain /, double quotes, or @."
+  }
 }
 
 variable "redis_password" {
@@ -51,5 +55,15 @@ variable "alarm_email" {
   type        = string
   default     = ""
   description = "Optional email address for CloudWatch alarm notifications"
+}
+
+variable "mysql_admin_password" {
+  type        = string
+  sensitive   = true
+  description = "Distinct password for datastore mysql — set via TF_VAR_mysql_admin_password or a secrets backend"
+  validation {
+    condition     = length(var.mysql_admin_password) >= 8 && length(var.mysql_admin_password) <= 41 && can(regex("^[ -~]+$", var.mysql_admin_password)) && !strcontains(var.mysql_admin_password, "/") && !strcontains(var.mysql_admin_password, "\"") && !strcontains(var.mysql_admin_password, "@")
+    error_message = "mysql_admin_password must contain 8-41 printable ASCII characters and must not contain /, double quotes, or @."
+  }
 }
 
