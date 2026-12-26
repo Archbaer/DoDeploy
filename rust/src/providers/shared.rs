@@ -3,6 +3,54 @@ use crate::ir::{
     ProviderId,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DatabaseIdentity {
+    pub username: Option<String>,
+    pub database: Option<String>,
+}
+
+/// Reconcile the database identity from Compose datastore env (`POSTGRES_USER`/
+/// `POSTGRES_DB`, etc.) and any application connection URLs targeting that
+/// datastore. Contract values win; DSN values fill gaps.
+pub fn database_identity(ir: &ProjectIR, datastore: &Datastore) -> DatabaseIdentity {
+    let contract = ir
+        .datastore_contracts
+        .iter()
+        .find(|contract| contract.name == datastore.name);
+    let mut identity = DatabaseIdentity {
+        username: contract.and_then(|contract| contract.username.clone()),
+        database: contract.and_then(|contract| contract.database.clone()),
+    };
+    for unit in &ir.compute {
+        for value in unit.env.values() {
+            let Some(url) = crate::topology::parse_url(value) else {
+                continue;
+            };
+            if url.host != datastore.name || !scheme_matches_datastore(url.scheme, datastore.engine)
+            {
+                continue;
+            }
+            if identity.username.is_none() {
+                identity.username = url.username.map(str::to_string);
+            }
+            if identity.database.is_none() {
+                identity.database = url.database.map(str::to_string);
+            }
+        }
+    }
+    identity
+}
+
+fn scheme_matches_datastore(scheme: &str, engine: DatastoreEngine) -> bool {
+    match engine {
+        DatastoreEngine::Postgres => matches!(scheme, "postgres" | "postgresql"),
+        DatastoreEngine::Mysql => matches!(scheme, "mysql" | "mariadb" | "maria"),
+        DatastoreEngine::Redis => scheme == "redis",
+        DatastoreEngine::Mongodb => matches!(scheme, "mongo" | "mongodb" | "mongodb+srv"),
+        DatastoreEngine::Other => false,
+    }
+}
+
 /// Shared gap-detection: finds references to a database in env/secret values
 /// when no datastore service is declared in the IR. Connection URLs are
 /// redacted so credentials never leak into recommendations.
@@ -63,7 +111,8 @@ fn redact_connection_url(value: &str) -> Option<String> {
         .unwrap_or(rest.len());
     let token = &rest[..end];
     let prefix = &value[..start];
-    let suffix = &rest[end..];
+    let raw_suffix = &rest[end..];
+    let suffix = redact_connection_url(raw_suffix).unwrap_or_else(|| raw_suffix.to_string());
     let scheme_text = &token[..scheme.len()];
     let after_scheme = &token[scheme.len()..];
     let clean = match after_scheme.find(['?', '#']) {
@@ -274,7 +323,44 @@ mod tests {
             datastores: Vec::new(),
             storage: Vec::new(),
             network: NetworkIR::default(),
+            datastore_contracts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn database_identity_prefers_contract_then_dsn() {
+        let datastore = Datastore {
+            name: "orders-db".to_string(),
+            engine: DatastoreEngine::Postgres,
+            version: Some("17".to_string()),
+            detected: true,
+        };
+        let mut project = hint_project(Vec::new(), &[]);
+        project.datastores = vec![datastore.clone()];
+        let from_dsn = hint_project(
+            Vec::new(),
+            &[("PG", "postgres://shop:secret@orders-db:5432/shop")],
+        );
+        project.compute[0].env = from_dsn.compute[0].env.clone();
+        assert_eq!(
+            database_identity(&project, &datastore),
+            DatabaseIdentity {
+                username: Some("shop".to_string()),
+                database: Some("shop".to_string()),
+            }
+        );
+        project.datastore_contracts = vec![crate::ir::DatastoreContract {
+            name: "orders-db".to_string(),
+            username: Some("orders".to_string()),
+            database: Some("orders".to_string()),
+        }];
+        assert_eq!(
+            database_identity(&project, &datastore),
+            DatabaseIdentity {
+                username: Some("orders".to_string()),
+                database: Some("orders".to_string()),
+            }
+        );
     }
 
     #[test]
@@ -315,6 +401,24 @@ mod tests {
         assert!(hints.iter().all(|hint| !hint.contains("secret")));
         assert!(hints.iter().all(|hint| !hint.contains("pass")));
         assert!(hints.iter().all(|hint| !hint.contains("sslmode")));
+    }
+
+    #[test]
+    fn database_hint_redaction_hides_every_connection_url() {
+        let project = hint_project(
+            Vec::new(),
+            &[(
+                "DATABASE_URLS",
+                "postgres://u:first@db/app postgres://a:second@db2/app",
+            )],
+        );
+        let hints = find_database_hints(&project);
+        assert_eq!(
+            hints,
+            vec!["postgres://u:first@db/app postgres://***@db2/app".replace("u:first", "***")]
+        );
+        assert!(hints.iter().all(|hint| !hint.contains("first")));
+        assert!(hints.iter().all(|hint| !hint.contains("second")));
     }
 
     #[test]

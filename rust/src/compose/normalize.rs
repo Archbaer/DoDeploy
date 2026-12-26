@@ -34,6 +34,8 @@ pub(super) struct RawDatastore {
     pub(super) name: String,
     pub(super) engine: DatastoreEngine,
     pub(super) version: Option<String>,
+    pub(super) username: Option<String>,
+    pub(super) database: Option<String>,
 }
 
 pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec<Diagnostic>) {
@@ -46,6 +48,27 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
     let mut compute = Vec::new();
     let mut datastores = Vec::new();
     let mut shared_by: IndexMap<String, Vec<String>> = IndexMap::new();
+
+    let compute_names: Vec<String> = services
+        .iter()
+        .filter(|(_, service)| {
+            !service
+                .image
+                .as_deref()
+                .is_some_and(|image| datastore_engine(image).is_some())
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let inbound: IndexSet<String> = services
+        .iter()
+        .filter(|(name, _)| compute_names.contains(name))
+        .flat_map(|(name, service)| {
+            crate::topology::service_refs(&service.environment, &compute_names)
+                .into_iter()
+                .filter(move |reference| reference.service != *name)
+                .map(|reference| reference.service)
+        })
+        .collect();
 
     for (service_name, service) in services {
         if !service.profiles.is_empty() {
@@ -63,24 +86,42 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
         if let Some(image_value) = &image
             && let Some((engine, version)) = datastore_engine(image_value)
         {
+            let (username, database) = datastore_contract(engine, &service.environment);
             datastores.push(RawDatastore {
                 name: service_name,
                 engine,
                 version,
+                username,
+                database,
             });
             continue;
         }
 
         let env = service.environment;
+        let labels = service.labels;
         let secrets = env
-            .keys()
-            .filter(|key| is_secret_key(key))
-            .cloned()
+            .iter()
+            .filter(|(key, value)| {
+                is_secret_key(key) || is_secret_file_env(key, value) || has_url_credentials(value)
+            })
+            .map(|(key, _)| key.clone())
             .collect();
         let mut ports = Vec::new();
         for spec in &service.ports {
             if let Some(port) = to_port(spec, &service_name, &mut diagnostics) {
                 ports.push(port);
+            }
+        }
+        for spec in &service.expose {
+            if let Some(mut port) = to_port(spec, &service_name, &mut diagnostics) {
+                port.host = None;
+                port.public = false;
+                if !ports
+                    .iter()
+                    .any(|existing| existing.container == port.container)
+                {
+                    ports.push(port);
+                }
             }
         }
 
@@ -154,11 +195,25 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
         let build_context = service.build.and_then(|build| build.context);
         let command = service.command.map(|argv| argv_to_vec(argv, true));
         let entrypoint = service.entrypoint.map(|argv| argv_to_vec(argv, false));
-        let kind = if ports.iter().any(|port| port.public) {
+        let inferred_web = !ports.is_empty()
+            || healthcheck.as_ref().is_some_and(|item| {
+                crate::topology::healthcheck_http_path(&item.command).is_some()
+            })
+            || env
+                .get("HEALTHCHECK_PATH")
+                .is_some_and(|value| value.trim().starts_with('/'))
+            || inbound.contains(&service_name);
+        let kind = explicit_kind(&labels, &mut diagnostics).unwrap_or(if inferred_web {
             ComputeKind::Web
         } else {
             ComputeKind::Worker
-        };
+        });
+        let mut depends_on = service.depends_on;
+        for reference in crate::topology::service_refs(&env, &compute_names) {
+            if reference.service != service_name && !depends_on.contains(&reference.service) {
+                depends_on.push(reference.service);
+            }
+        }
 
         compute.push(RawCompute {
             name: service_name.clone(),
@@ -173,7 +228,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             command,
             entrypoint,
             healthcheck,
-            depends_on: service.depends_on,
+            depends_on,
         });
 
         for volume in &service.volumes {
@@ -248,9 +303,99 @@ pub(super) fn argv_to_vec(argv: Argv, shell_wrap: bool) -> Vec<String> {
 
 pub(super) fn is_secret_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    ["PASS", "SECRET", "TOKEN", "KEY", "URL", "CRED"]
+    if [
+        "PASS",
+        "SECRET",
+        "TOKEN",
+        "KEY",
+        "URL",
+        "CRED",
+        "DSN",
+        "PWD",
+        "CONNECTION_STRING",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+    {
+        return true;
+    }
+    upper == "URI" || upper.ends_with("_URI")
+}
+
+fn has_url_credentials(value: &str) -> bool {
+    crate::topology::parse_urls(value)
         .iter()
-        .any(|needle| upper.contains(needle))
+        .any(|url| url.password.is_some())
+}
+
+fn is_secret_file_env(key: &str, value: &str) -> bool {
+    crate::topology::secret_file_base(key, value).is_some()
+}
+
+fn datastore_contract(
+    engine: DatastoreEngine,
+    env: &IndexMap<String, String>,
+) -> (Option<String>, Option<String>) {
+    let lookup = |names: &[&str]| {
+        env.iter()
+            .find(|(key, _)| names.contains(&key.as_str()))
+            .map(|(_, value)| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    match engine {
+        DatastoreEngine::Postgres => {
+            let username = lookup(&["POSTGRES_USER"]);
+            let database = lookup(&["POSTGRES_DB"]).or_else(|| username.clone());
+            (username, database)
+        }
+        DatastoreEngine::Mysql => (
+            lookup(&["MYSQL_USER", "MARIADB_USER"]),
+            lookup(&["MYSQL_DATABASE", "MARIADB_DATABASE"]),
+        ),
+        DatastoreEngine::Mongodb => (
+            lookup(&["MONGO_INITDB_ROOT_USERNAME"]),
+            lookup(&["MONGO_INITDB_DATABASE"]),
+        ),
+        DatastoreEngine::Redis | DatastoreEngine::Other => (None, None),
+    }
+}
+
+fn explicit_kind(
+    labels: &IndexMap<String, String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<ComputeKind> {
+    let role = labels
+        .get("dodeploy.role")
+        .map(|value| value.trim().to_ascii_lowercase());
+    match role.as_deref() {
+        Some("web") => return Some(ComputeKind::Web),
+        Some("worker") => return Some(ComputeKind::Worker),
+        Some("") | None => {}
+        Some(other) => diagnostics.push(Diagnostic::warning(
+            DiagnosticStage::Normalize,
+            format!(
+                "label \"dodeploy.role\" value \"{other}\" is not \"web\" or \"worker\"; ignoring it"
+            ),
+        )),
+    }
+    match labels
+        .get("dodeploy.ingress")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("true") => Some(ComputeKind::Web),
+        Some("false") => Some(ComputeKind::Worker),
+        Some("") | None => None,
+        Some(other) => {
+            diagnostics.push(Diagnostic::warning(
+                DiagnosticStage::Normalize,
+                format!(
+                    "label \"dodeploy.ingress\" value \"{other}\" is not \"true\" or \"false\"; ignoring it"
+                ),
+            ));
+            None
+        }
+    }
 }
 
 pub(super) fn to_port(

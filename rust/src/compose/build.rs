@@ -275,13 +275,23 @@ pub(super) fn build_ir(
             depends_on: unit.depends_on,
         })
         .collect();
+    let mut datastore_contracts = Vec::new();
     let datastores: Vec<Datastore> = datastores
         .into_iter()
-        .map(|datastore| Datastore {
-            name: datastore.name,
-            engine: datastore.engine,
-            version: datastore.version,
-            detected: true,
+        .map(|datastore| {
+            if datastore.username.is_some() || datastore.database.is_some() {
+                datastore_contracts.push(DatastoreContract {
+                    name: datastore.name.clone(),
+                    username: datastore.username,
+                    database: datastore.database,
+                });
+            }
+            Datastore {
+                name: datastore.name,
+                engine: datastore.engine,
+                version: datastore.version,
+                detected: true,
+            }
         })
         .collect();
     let storage: Vec<StorageNode> = storage
@@ -301,5 +311,6 @@ pub(super) fn build_ir(
         datastores,
         storage,
         network,
+        datastore_contracts,
     }
 }

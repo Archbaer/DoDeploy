@@ -1,6 +1,7 @@
 use crate::ir::{
-    ComputeKind, ComputeUnit, Datastore, DatastoreEngine, Diagnostic, DiagnosticStage, Healthcheck,
-    Meta, NetworkIR, Port, ProjectIR, Protocol, Source, StorageKind, StorageNode,
+    ComputeKind, ComputeUnit, Datastore, DatastoreContract, DatastoreEngine, Diagnostic,
+    DiagnosticStage, Healthcheck, Meta, NetworkIR, Port, ProjectIR, Protocol, Source, StorageKind,
+    StorageNode,
 };
 use std::net::Ipv6Addr;
 

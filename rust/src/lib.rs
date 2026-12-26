@@ -8,4 +8,5 @@ pub mod ir;
 pub mod mcp;
 pub mod providers;
 pub mod result;
+pub mod topology;
 pub mod write;

@@ -38,6 +38,7 @@ use catalog::{
     target_str,
 };
 
+#[allow(clippy::large_enum_variant)]
 pub enum InterviewResult {
     Ok {
         value: ProjectIR,
@@ -1016,6 +1017,7 @@ pub fn run_interview(
         datastores,
         storage,
         network,
+        datastore_contracts: Vec::new(),
     };
     let issues = validate_interview_ir(&value);
     if !issues.is_empty() {

@@ -800,6 +800,7 @@ mod tests {
                 service_discovery: true,
                 ..NetworkIR::default()
             },
+            datastore_contracts: Vec::new(),
         }
     }
 

@@ -10,6 +10,8 @@ pub(super) struct ComposeService {
     pub(super) image: Option<String>,
     pub(super) build: Option<BuildSpec>,
     pub(super) ports: Vec<ComposePort>,
+    pub(super) expose: Vec<ComposePort>,
+    pub(super) labels: IndexMap<String, String>,
     pub(super) environment: IndexMap<String, String>,
     pub(super) volumes: Vec<ComposeVolume>,
     pub(super) depends_on: Vec<String>,

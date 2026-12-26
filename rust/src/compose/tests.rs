@@ -507,3 +507,170 @@ services:
     assert_eq!(env.get(""), Some(&"value".to_string()));
     assert_eq!(env.len(), 1);
 }
+
+#[test]
+fn minishop_expose_contracts_and_app_topology() {
+    let normalized = normalize_source(include_str!(
+        "../../../tests/compose/fixtures/minishop.yaml"
+    ))
+    .unwrap();
+    assert!(normalized.diagnostics.is_empty());
+    let ir = &normalized.ir;
+    assert_eq!(
+        ir.compute
+            .iter()
+            .map(|unit| unit.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["proxy", "gateway", "orders", "inventory", "notifications"]
+    );
+    assert!(ir.compute.iter().all(|unit| unit.kind == ComputeKind::Web));
+    let gateway = ir
+        .compute
+        .iter()
+        .find(|unit| unit.name == "gateway")
+        .unwrap();
+    assert_eq!(gateway.ports.len(), 1);
+    assert_eq!(
+        (
+            gateway.ports[0].container,
+            gateway.ports[0].host,
+            gateway.ports[0].public
+        ),
+        (3000, None, false)
+    );
+    let orders = ir
+        .compute
+        .iter()
+        .find(|unit| unit.name == "orders")
+        .unwrap();
+    assert!(orders.secrets.contains(&"DATABASE_DSN_FILE".to_string()));
+    assert!(orders.secrets.contains(&"REDIS_DSN_FILE".to_string()));
+    assert!(orders.depends_on.contains(&"inventory".to_string()));
+    let postgres = ir
+        .datastores
+        .iter()
+        .find(|item| item.name == "orders-db")
+        .unwrap();
+    assert_eq!(postgres.engine, DatastoreEngine::Postgres);
+    let contract = ir
+        .datastore_contracts
+        .iter()
+        .find(|item| item.name == "orders-db")
+        .unwrap();
+    assert_eq!(contract.username.as_deref(), Some("orders"));
+    assert_eq!(contract.database.as_deref(), Some("orders"));
+    let rules: Vec<(&str, &str, u16)> = ir
+        .network
+        .security_group_rules
+        .iter()
+        .map(|rule| (rule.from.as_str(), rule.to.as_str(), rule.port))
+        .collect();
+    for expected in [
+        ("proxy", "gateway", 3000),
+        ("gateway", "orders", 3001),
+        ("gateway", "inventory", 3002),
+        ("gateway", "notifications", 3003),
+        ("orders", "inventory", 3002),
+        ("orders", "orders-db", 5432),
+        ("orders", "redis", 6379),
+        ("inventory", "redis", 6379),
+        ("notifications", "redis", 6379),
+    ] {
+        assert!(
+            rules.contains(&expected),
+            "missing rule {expected:?} in {rules:?}"
+        );
+    }
+    let proxy = ir.compute.iter().find(|unit| unit.name == "proxy").unwrap();
+    assert_eq!(
+        crate::topology::healthcheck_path(proxy).as_deref(),
+        Some("/readyz")
+    );
+}
+
+#[test]
+fn dsn_and_credentialed_url_env_keys_are_secrets() {
+    let yaml = r#"
+name: dsn-secrets
+services:
+  app:
+    image: alpine:3.20
+    environment:
+      DATABASE_DSN: postgres://app:hunter2@db/app
+      REDIS_URI: redis://:hunter3@cache:6379
+      CONNECTION_STRING: Server=db;Password=hunter4
+      SAFE_ENDPOINT: http://api:3000
+      CREDENTIAL_LINK: http://user:hunter5@api:3000/health
+"#;
+    let normalized = normalize_source(yaml).unwrap();
+    let secrets = &normalized.ir.compute[0].secrets;
+    for key in [
+        "DATABASE_DSN",
+        "REDIS_URI",
+        "CONNECTION_STRING",
+        "CREDENTIAL_LINK",
+    ] {
+        assert!(
+            secrets.contains(&key.to_string()),
+            "missing {key}: {secrets:?}"
+        );
+    }
+    assert!(!secrets.contains(&"SAFE_ENDPOINT".to_string()));
+}
+
+#[test]
+fn zero_port_env_reference_does_not_emit_invalid_rule() {
+    let yaml = r#"
+name: zero-port
+services:
+  api:
+    image: nginx:1.27
+  web:
+    image: nginx:1.27
+    ports: ["8080:80"]
+    environment:
+      API_URL: http://api:0
+"#;
+    let normalized = normalize_source(yaml).unwrap();
+    assert!(
+        normalized
+            .ir
+            .network
+            .security_group_rules
+            .iter()
+            .all(|rule| rule.port > 0)
+    );
+}
+
+#[test]
+fn labels_override_service_role_and_invalid_label_warns() {
+    let yaml = r#"
+name: labels
+services:
+  jobs:
+    image: alpine:3.20
+    expose: ["9000"]
+    labels:
+      dodeploy.role: worker
+  api:
+    image: alpine:3.20
+    labels:
+      dodeploy.ingress: "true"
+  bad:
+    image: alpine:3.20
+    labels:
+      dodeploy.ingress: maybe
+"#;
+    let normalized = normalize_source(yaml).unwrap();
+    let kinds: Vec<ComputeKind> = normalized.ir.compute.iter().map(|unit| unit.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![ComputeKind::Worker, ComputeKind::Web, ComputeKind::Worker]
+    );
+    assert_eq!(normalized.diagnostics.len(), 1);
+    assert!(
+        normalized.diagnostics[0]
+            .message
+            .contains("dodeploy.ingress")
+    );
+}

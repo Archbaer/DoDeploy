@@ -190,6 +190,7 @@ fn generate_project_inner(
                     datastores: Vec::new(),
                     storage: Vec::new(),
                     network: NetworkIR::default(),
+                    datastore_contracts: Vec::new(),
                 }
             }
         },

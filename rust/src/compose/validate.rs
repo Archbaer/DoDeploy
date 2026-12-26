@@ -148,6 +148,14 @@ pub(super) fn validate_service(
         .get("ports")
         .map(|value| validate_ports(path, value, issues))
         .unwrap_or_default();
+    let expose = mapping
+        .get("expose")
+        .map(|value| validate_expose(path, value, issues))
+        .unwrap_or_default();
+    let labels = mapping
+        .get("labels")
+        .map(|value| validate_labels(path, value, issues))
+        .unwrap_or_default();
 
     let environment = mapping
         .get("environment")
@@ -205,6 +213,8 @@ pub(super) fn validate_service(
         image,
         build,
         ports,
+        expose,
+        labels,
         environment,
         volumes,
         depends_on,
@@ -288,7 +298,24 @@ pub(super) fn validate_ports(
     value: &Value,
     issues: &mut Vec<Issue>,
 ) -> Vec<ComposePort> {
-    let ports_path = child(path, "ports");
+    validate_port_field(path, "ports", value, issues)
+}
+
+pub(super) fn validate_expose(
+    path: &[String],
+    value: &Value,
+    issues: &mut Vec<Issue>,
+) -> Vec<ComposePort> {
+    validate_port_field(path, "expose", value, issues)
+}
+
+fn validate_port_field(
+    path: &[String],
+    field: &str,
+    value: &Value,
+    issues: &mut Vec<Issue>,
+) -> Vec<ComposePort> {
+    let ports_path = child(path, field);
     let sequence = match value {
         Value::Sequence(sequence) => sequence,
         other => {
@@ -387,7 +414,24 @@ pub(super) fn validate_environment(
     value: &Value,
     issues: &mut Vec<Issue>,
 ) -> IndexMap<String, String> {
-    let env_path = child(path, "environment");
+    validate_key_value_field(path, "environment", value, issues)
+}
+
+pub(super) fn validate_labels(
+    path: &[String],
+    value: &Value,
+    issues: &mut Vec<Issue>,
+) -> IndexMap<String, String> {
+    validate_key_value_field(path, "labels", value, issues)
+}
+
+fn validate_key_value_field(
+    path: &[String],
+    field: &str,
+    value: &Value,
+    issues: &mut Vec<Issue>,
+) -> IndexMap<String, String> {
+    let env_path = child(path, field);
     let mut environment = IndexMap::new();
     match value {
         Value::Mapping(mapping) => {

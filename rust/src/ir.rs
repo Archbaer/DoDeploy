@@ -300,27 +300,46 @@ impl NetworkIR {
         datastores: &[Datastore],
         storage: &[StorageNode],
     ) -> Self {
-        let mut security_group_rules = Vec::new();
+        let names: Vec<String> = compute
+            .iter()
+            .map(|unit| unit.name.clone())
+            .chain(datastores.iter().map(|item| item.name.clone()))
+            .collect();
+        let mut security_group_rules: Vec<SecurityGroupRule> = Vec::new();
+        let mut seen_rules: IndexMap<(String, String, u16), ()> = IndexMap::new();
         for unit in compute {
             for dep in &unit.depends_on {
-                let port = datastores
-                    .iter()
-                    .find(|item| item.name == *dep)
-                    .and_then(|datastore| engine_port(datastore.engine))
-                    .or_else(|| {
-                        compute
-                            .iter()
-                            .find(|item| item.name == *dep)
-                            .and_then(|item| item.ports.first())
-                            .map(|port| port.container as u32)
-                    });
-                if let Some(port) = port.and_then(|p| u16::try_from(p).ok()) {
-                    security_group_rules.push(SecurityGroupRule {
-                        from: unit.name.clone(),
-                        to: dep.clone(),
-                        port,
-                    });
+                let ports = dependency_ports(dep, compute, datastores);
+                push_rules(&mut security_group_rules, &mut seen_rules, unit, dep, ports);
+            }
+            for reference in crate::topology::service_refs(&unit.env, &names) {
+                if reference.service == unit.name {
+                    continue;
                 }
+                let datastore = datastores
+                    .iter()
+                    .find(|item| item.name == reference.service);
+                let ports = match datastore {
+                    Some(datastore) => engine_port(datastore.engine)
+                        .and_then(|port| u16::try_from(port).ok())
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                    None => match reference.port {
+                        Some(port) => vec![port],
+                        None => compute
+                            .iter()
+                            .find(|item| item.name == reference.service)
+                            .map(|item| item.ports.iter().map(|port| port.container).collect())
+                            .unwrap_or_default(),
+                    },
+                };
+                push_rules(
+                    &mut security_group_rules,
+                    &mut seen_rules,
+                    unit,
+                    &reference.service,
+                    ports,
+                );
             }
         }
         let public_ingress = compute
@@ -342,6 +361,49 @@ impl NetworkIR {
     }
 }
 
+fn dependency_ports(dep: &str, compute: &[ComputeUnit], datastores: &[Datastore]) -> Vec<u16> {
+    if let Some(datastore) = datastores.iter().find(|item| item.name == dep) {
+        return engine_port(datastore.engine)
+            .and_then(|port| u16::try_from(port).ok())
+            .into_iter()
+            .collect();
+    }
+    compute
+        .iter()
+        .find(|item| item.name == dep)
+        .map(unique_compute_ports)
+        .unwrap_or_default()
+}
+
+fn unique_compute_ports(unit: &ComputeUnit) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for port in &unit.ports {
+        if !ports.contains(&port.container) {
+            ports.push(port.container);
+        }
+    }
+    ports
+}
+
+fn push_rules(
+    rules: &mut Vec<SecurityGroupRule>,
+    seen: &mut IndexMap<(String, String, u16), ()>,
+    unit: &ComputeUnit,
+    target: &str,
+    ports: Vec<u16>,
+) {
+    for port in ports {
+        let key = (unit.name.clone(), target.to_string(), port);
+        if seen.insert(key, ()).is_none() {
+            rules.push(SecurityGroupRule {
+                from: unit.name.clone(),
+                to: target.to_string(),
+                port,
+            });
+        }
+    }
+}
+
 fn engine_port(engine: DatastoreEngine) -> Option<u32> {
     match engine {
         DatastoreEngine::Postgres => Some(5432),
@@ -350,6 +412,16 @@ fn engine_port(engine: DatastoreEngine) -> Option<u32> {
         DatastoreEngine::Mongodb => Some(27017),
         DatastoreEngine::Other => None,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DatastoreContract {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,6 +436,8 @@ pub struct ProjectIR {
     pub storage: Vec<StorageNode>,
     #[serde(default)]
     pub network: NetworkIR,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datastore_contracts: Vec<DatastoreContract>,
 }
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -484,6 +558,24 @@ pub fn validate_ir(ir: &ProjectIR) -> Vec<String> {
             } else if size > MAX_SAFE_INTEGER {
                 errors.push(format!("{base}.sizeGb: must be <= {MAX_SAFE_INTEGER}"));
             }
+        }
+    }
+
+    for (index, contract) in ir.datastore_contracts.iter().enumerate() {
+        let base = format!("datastoreContracts.{index}");
+        if contract.name.is_empty() {
+            errors.push(format!("{base}.name: must not be empty"));
+        } else if !ir.datastores.iter().any(|item| item.name == contract.name) {
+            errors.push(format!(
+                "{base}.name: datastore \"{}\" is not declared",
+                contract.name
+            ));
+        }
+        if contract.username.as_deref() == Some("") {
+            errors.push(format!("{base}.username: must not be empty"));
+        }
+        if contract.database.as_deref() == Some("") {
+            errors.push(format!("{base}.database: must not be empty"));
         }
     }
 
