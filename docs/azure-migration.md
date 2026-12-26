@@ -42,7 +42,7 @@ Production generation now defaults `environment` to `prod`. Existing production 
 terraform plan -var environment=dev
 ```
 
-Store that value in your existing variable file as well. Changing `environment` replaces the resource group, databases, caches, and other named resources. Other budgets still default to `dev`.
+Store that value in your existing variable file as well, or save `"environment": "dev"` in [persistent upgrade settings](persistent-settings.md). Changing `environment` replaces the resource group, databases, caches, and other named resources. Other budgets still default to `dev`.
 
 ### Preserve an existing Container Apps environment
 
@@ -54,7 +54,7 @@ To keep an existing Consumption-only environment, set:
 terraform plan -var azure_legacy_container_apps=true
 ```
 
-This keeps the subnet undelegated and disables zone redundancy. To adopt the new environment, create a parallel deployment or schedule downtime, rebuild the Container Apps, and update any custom domains or DNS records.
+You can also save `"azureLegacyContainerApps": true` in [persistent upgrade settings](persistent-settings.md). This keeps the subnet undelegated and disables zone redundancy. To adopt the new environment, create a parallel deployment or schedule downtime, rebuild the Container Apps, and update any custom domains or DNS records.
 
 ### Names and images
 

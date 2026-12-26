@@ -86,6 +86,9 @@ enum Commands {
         /// preserve password mappings from an existing deployment when generating into a new directory
         #[arg(long, value_name = "dir")]
         previous_out: Option<String>,
+        /// load and save persistent upgrade settings (default: <out>/.dodeploy-settings.json)
+        #[arg(long, value_name = "file")]
+        settings: Option<String>,
         /// exit non-zero when any manual production requirement or warning remains
         #[arg(long)]
         strict_production: bool,
@@ -182,6 +185,7 @@ fn main() -> ExitCode {
             allow_provider_change,
             region,
             previous_out,
+            settings,
             strict_production,
             json,
         }) => run_generate(
@@ -201,6 +205,7 @@ fn main() -> ExitCode {
                 allow_provider_change,
                 region,
                 previous_out,
+                settings,
             },
             json,
         ),

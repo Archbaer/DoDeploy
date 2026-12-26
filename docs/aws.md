@@ -63,7 +63,7 @@ Generate with `--budget production` to enable the following:
 - Fargate services run two tasks. Cron services run one task to avoid duplicate scheduled jobs. App Runner keeps at least two instances. Production EC2 produces a deferred item because it runs on a single instance.
 - One NAT gateway is created in each availability zone. Set `nat_gateway_per_az = false` to reduce cost by sharing one gateway.
 - CloudWatch alarms require `alarm_email`. Confirm the SNS subscription email after applying. Alarms are generated only for production.
-- RDS and DocumentDB use 30-day backups and deletion protection. RDS uses Multi-AZ, and DocumentDB adds a replica in the second availability zone.
+- RDS and DocumentDB use 30-day backups and deletion protection. RDS instances, DocumentDB clusters, and Redis replication groups also use Terraform `prevent_destroy`; see [production deletion protection](#production-deletion-protection). RDS uses Multi-AZ, and DocumentDB adds a replica in the second availability zone.
 - The S3 backend sets `encrypt = true`. Enable locking when initializing:
   - Terraform 1.10 or later: `terraform init -backend-config="bucket=<bucket>" -backend-config="key=<key>" -backend-config="region=<region>" -backend-config="use_lockfile=true"`
   - Terraform 1.9: create a DynamoDB table with a string partition key named `LockID`, and pass `-backend-config="dynamodb_table=<lock-table>"` with the other backend settings.
@@ -80,7 +80,7 @@ Back up every database and cache, and back up Terraform state, before upgrading.
 
 Version 0.5.0 named databases and caches after the service, for example RDS `identifier = "db"`, and did not necessarily set an initial database name. Current output uses names of the form `<project>-<environment>-<service>`. The RDS master username and initial database name cannot be changed in place. Enabling encryption on an existing unencrypted RDS instance or DocumentDB cluster also requires replacement.
 
-To keep an existing RDS instance temporarily, edit the generated configuration to match the existing resource:
+To keep an existing RDS instance temporarily, save the existing values in [persistent upgrade settings](persistent-settings.md):
 
 - Set `identifier` and `username` to the existing values.
 - Set `db_name` to the existing database name, or remove `db_name` if the instance has none. Update the generated application connection strings to use the database that actually exists.
@@ -93,9 +93,21 @@ DocumentDB requires the same snapshot-copy process to enable encryption.
 
 Version 0.5.0 created Redis as `aws_elasticache_cluster`. Current output creates `aws_elasticache_replication_group` with TLS, encryption at rest, and an authentication token. These are different resource types, and moving Terraform state does not convert the AWS resource. Create the new replication group separately, restore a compatible snapshot or allow the cache to refill, update clients to use `rediss://` with authentication, and then remove the old cluster. If the new replication group was created outside the current state, import it with `terraform import aws_elasticache_replication_group.<label> <replication-group-id>`. Remove the old cluster from state with `terraform state rm aws_elasticache_cluster.<label>` only after deciding how to delete or retain that cluster.
 
+### Production deletion protection
+
+Production output sets `lifecycle.prevent_destroy = true` on `aws_db_instance`, `aws_docdb_cluster`, and `aws_elasticache_replication_group`. This adds Terraform protection to the existing cloud-side deletion protection on RDS and DocumentDB. Applying the additional lifecycle setting to an unchanged resource does not replace it.
+
+Complete any required encryption, identifier, or username migration planning before upgrading. If the first upgrade plan must replace one of these resources, prefer restoring or migrating the data to a separate resource. To intentionally replace or remove a protected resource:
+
+1. Back up the data and Terraform state.
+2. Keep the resource in the input and set its `prevent_destroy` to `false` under `resources` in [persistent settings](persistent-settings.md). For RDS or DocumentDB, also set `deletion_protection` to `false`. Regenerate and review the plan.
+3. If cloud-side deletion protection must be disabled, apply that change while retaining the resource.
+4. Perform the replacement or remove the resource from the input. When removing it, also remove its entries from the settings file. If Terraform still blocks removal, retain the resource in state without destroying it by using a custom `removed` block with `lifecycle { destroy = false }`.
+5. Restore protection for any replacement production resource by removing the temporary override and regenerating.
+
 ### From later unreleased configurations
 
-- Production configurations previously defaulted `environment` to `dev`. To preserve existing names, set `environment = "dev"` explicitly. Otherwise, plan a migration to the new `prod` names.
+- Production configurations previously defaulted `environment` to `dev`. To preserve existing names, set `"environment": "dev"` in [persistent upgrade settings](persistent-settings.md), or pass `environment = "dev"` to Terraform. Otherwise, plan a migration to the new `prod` names.
 - Applications previously connected as the database administrator. Create the restricted application users before applying the new connection strings.
 - Multiple datastores previously shared passwords. Keep the existing password for the first database and first Redis datastore, and supply distinct passwords for the others.
 - Security group rules previously used `aws_security_group_rule.ingress_<index>`. They now use `aws_security_group_rule.ingress["<source>|<destination>|<port>"]`. Generated `moved` blocks migrate the previous addresses automatically. Check the plan if you had changed the input or the rules since the previous deployment.

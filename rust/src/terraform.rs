@@ -253,6 +253,23 @@ pub(crate) fn find_attribute(body: &str, name: &str) -> Option<(usize, usize)> {
     None
 }
 
+pub(crate) fn decode_string(value: &str) -> Option<String> {
+    let decoded: String = serde_json::from_str(value.trim()).ok()?;
+    Some(decoded.replace("$${", "${").replace("%%{", "%{"))
+}
+
+pub(crate) fn variable_default(files: &IndexMap<String, String>, name: &str) -> Option<String> {
+    for content in files.values() {
+        for block in blocks(content) {
+            if block.kind == "variable" && block.labels.first().is_some_and(|l| l == name) {
+                return attribute(&content[block.start..block.end], "default")
+                    .and_then(|value| decode_string(&value));
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn providers(files: &IndexMap<String, String>) -> BTreeSet<&'static str> {
     let mut declared = BTreeSet::new();
     let mut inferred = BTreeSet::new();
@@ -290,4 +307,34 @@ pub(crate) fn providers(files: &IndexMap<String, String>) -> BTreeSet<&'static s
     } else {
         declared
     }
+}
+
+/// Extract backend declarations, including their normalized configuration.
+pub(crate) fn backends(files: &IndexMap<String, String>) -> Vec<String> {
+    let mut result = BTreeSet::new();
+    for content in files.values() {
+        for block in blocks(content) {
+            if block.kind != "terraform" {
+                continue;
+            }
+            let body = &content[block.start..block.end];
+            let Some(open) = body.find('{') else {
+                continue;
+            };
+            let inner = &body[open + 1..body.len().saturating_sub(1)];
+            for nested in blocks(inner) {
+                if nested.kind == "backend" || nested.kind == "cloud" {
+                    let text = &inner[nested.start..nested.end];
+                    let normalized = text
+                        .lines()
+                        .map(|line| strip_comment(line).trim())
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    result.insert(normalized);
+                }
+            }
+        }
+    }
+    result.into_iter().collect()
 }

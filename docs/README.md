@@ -10,6 +10,7 @@ Current state: the Rust CLI in `rust/` is the implementation; package version is
 | --- | --- |
 | Install or build the CLI | [install.md](install.md) |
 | Upgrade an existing deployment | [upgrading-to-0.6.0.md](upgrading-to-0.6.0.md) |
+| Preserve existing infrastructure across regenerations | [persistent-settings.md](persistent-settings.md) |
 | Commands, flags, envelope, exit and error codes | [cli-reference.md](cli-reference.md) |
 | Drive DoDeploy from an LLM/agent | [agent-guide.md](agent-guide.md) |
 | Interactive TTY and NDJSON interview behavior | [interview.md](interview.md) |

@@ -386,7 +386,9 @@ pub fn collect(
     let has_backend = files.values().any(|content| {
         content.lines().any(|line| {
             let trimmed = line.trim();
-            trimmed.starts_with("backend \"") && (trimmed.ends_with('{') || trimmed.ends_with("{}"))
+            trimmed.starts_with("backend \"")
+                && !trimmed.starts_with("backend \"local\"")
+                && (trimmed.ends_with('{') || trimmed.ends_with("{}"))
         })
     });
     if has_backend && !backend_reported {

@@ -33,6 +33,7 @@ pub struct GenerationControls {
     pub region: Option<String>,
     /// Existing deployment from which to preserve settings when writing elsewhere.
     pub previous_out: Option<String>,
+    pub settings: Option<String>,
 }
 
 pub enum GenerateOutcome {
@@ -297,6 +298,59 @@ fn generate_project_inner(
         ir.meta.region = region.trim().to_string();
     }
     let provider = ir.meta.provider;
+    let loaded_settings = match crate::settings::load(
+        options.out_dir,
+        controls.settings.as_deref(),
+        controls.previous_out.as_deref(),
+    ) {
+        Ok(settings) => settings,
+        Err(message) => {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+    };
+    if let Some(loaded) = &loaded_settings {
+        let settings = &loaded.settings;
+        if settings.provider != provider {
+            diagnostics.push(Diagnostic::error(
+                DiagnosticStage::Write,
+                format!(
+                    "{} is for provider {}, but this generation targets {}; move or update the settings file, or generate into a new output directory",
+                    crate::settings::SETTINGS,
+                    settings.provider.as_str(),
+                    provider.as_str()
+                ),
+            ));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+        if controls.region.is_none()
+            && let Some(region) = &settings.region
+        {
+            diagnostics.retain(|diagnostic| {
+                !(diagnostic.stage == DiagnosticStage::Spec
+                    && diagnostic
+                        .message
+                        .contains("was replaced by the destination default"))
+            });
+            if from_spec && original_provider != provider {
+                diagnostics.push(Diagnostic::warning(
+                    DiagnosticStage::Spec,
+                    format!(
+                        "provider changed from {} to {}; using region {:?} from {}",
+                        original_provider.as_str(),
+                        provider.as_str(),
+                        region,
+                        crate::settings::SETTINGS
+                    ),
+                ));
+            }
+            ir.meta.region = region.trim().to_string();
+        }
+        if let Err(message) = settings.apply_database_identities(&mut ir) {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Render, message));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
+    }
     if provider != ProviderId::Aws {
         let mut errors = Vec::new();
         for (index, unit) in ir.compute.iter().enumerate() {
@@ -410,7 +464,16 @@ fn generate_project_inner(
             return Ok(error_outcome(Some(provider), diagnostics));
         }
     };
-    let mappings = crate::credentials::allocate(provider, &ir, prior_mappings.as_ref());
+    let mut mappings = crate::credentials::allocate(provider, &ir, prior_mappings.as_ref());
+    if let Some(loaded) = &loaded_settings {
+        match loaded.settings.apply_passwords(&ir, &mut mappings) {
+            Ok(changes) => diagnostics.extend(changes),
+            Err(message) => {
+                diagnostics.push(Diagnostic::error(DiagnosticStage::Render, message));
+                return Ok(error_outcome(Some(provider), diagnostics));
+            }
+        }
+    }
 
     let recommendations = providers::recommendations(provider, &ir);
     let mut rendered = crate::credentials::with_mappings(provider, mappings.clone(), || {
@@ -427,27 +490,33 @@ fn generate_project_inner(
     }
 
     crate::deferred::add_registry_outputs(&mut rendered.files);
+    if let Some(loaded) = &loaded_settings {
+        match loaded.settings.apply(&mut rendered.files) {
+            Ok(changes) => {
+                loaded
+                    .settings
+                    .remove_resolved_backend_diagnostics(&mut diagnostics);
+                diagnostics.extend(changes);
+            }
+            Err(message) => {
+                diagnostics.push(Diagnostic::error(DiagnosticStage::Render, message));
+                return Ok(error_outcome(Some(provider), diagnostics));
+            }
+        }
+    }
     if let Err(message) = crate::credentials::verify(provider, &ir, &rendered.files, &mappings) {
         diagnostics.push(Diagnostic::error(DiagnosticStage::Render, message));
         return Ok(error_outcome(Some(provider), diagnostics));
     }
-    let deferred = crate::deferred::collect(
-        &ir,
-        provider,
-        &rendered.files,
-        &diagnostics,
-        controls.strict_production,
-    );
 
-    if options.preview {
-        return Ok(GenerateOutcome::Success {
-            provider,
-            files_written: Vec::new(),
-            preview: Some(rendered.files),
-            diagnostics,
-            recommendations,
-            deferred,
-        });
+    let comparison = source.as_ref().unwrap_or(&previous);
+    let comparison_dir = controls.previous_out.as_deref().unwrap_or(options.out_dir);
+    match crate::regeneration::diagnostics(comparison_dir, comparison, &ir, &rendered.files) {
+        Ok(changes) => diagnostics.extend(changes),
+        Err(message) => {
+            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+            return Ok(error_outcome(Some(provider), diagnostics));
+        }
     }
 
     let context = WriteContext {
@@ -460,7 +529,68 @@ fn generate_project_inner(
         },
         previous: &previous,
         allow_provider_change: controls.allow_provider_change,
+        settings_copy: loaded_settings
+            .as_ref()
+            .and_then(|loaded| loaded.copy.clone()),
     };
+
+    if options.preview {
+        if let Err(message) =
+            crate::write::preview_destination(options.out_dir, &rendered.files, &context)
+            && !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message == message)
+        {
+            diagnostics.push(Diagnostic::manual_requirement(
+                DiagnosticStage::Write,
+                format!("destination conflict: {message}"),
+            ));
+        }
+        match crate::regeneration::preview_diffs(options.out_dir, &previous, &rendered.files) {
+            Ok(diffs) => diagnostics.extend(diffs),
+            Err(message) => {
+                if !diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.message.contains(&message))
+                {
+                    diagnostics.push(Diagnostic::manual_requirement(
+                        DiagnosticStage::Write,
+                        format!("destination conflict: {message}"),
+                    ));
+                }
+            }
+        }
+    }
+
+    crate::deferred::deduplicate_diagnostics(&mut diagnostics);
+    let mut deferred = crate::deferred::collect(
+        &ir,
+        provider,
+        &rendered.files,
+        &diagnostics,
+        controls.strict_production,
+    );
+    if loaded_settings
+        .as_ref()
+        .and_then(|loaded| loaded.settings.backend.as_ref())
+        .is_some_and(crate::settings::Backend::complete)
+    {
+        deferred.retain(|item| {
+            item != "# TODO(dodeploy): configure the partial Terraform backend with encrypted, access-controlled state and state locking"
+        });
+    }
+
+    if options.preview {
+        return Ok(GenerateOutcome::Success {
+            provider,
+            files_written: Vec::new(),
+            preview: Some(rendered.files),
+            diagnostics,
+            recommendations,
+            deferred,
+        });
+    }
+
     let files_written =
         match write_deployment(options.out_dir, &rendered.files, controls.force, &context) {
             Ok(written) => written,

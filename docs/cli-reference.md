@@ -60,13 +60,14 @@ dodeploy generate [PATH] [OPTIONS]
 | `--no-interview` | Rust | off | Skip interview; requires Compose + `--provider` (unless `--spec`). |
 | `--interview` | Rust | default behavior | Explicitly request interview; conflicts with `--no-interview`. |
 | `--spec <file\|->` | Rust | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
-| `--preview` | Rust | off | Render and return files in the result; do not create/write output directory. |
+| `--preview` | Rust | off | Render and return files in the result; do not create/write output directory. Report destination conflicts, regeneration changes, and diffs against existing files. |
 | `--protocol <name>` | Rust | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
 | `--fail-on-deferred` | Rust | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`, or diagnostics report manual requirements; result `status` still reports `deferred`. |
 | `--strict-production` | Rust | off | Include all warnings and shared production requirements in `deferred`, and exit `1` if any remain. Files are still written for review. |
 | `--allow-provider-change` | Rust | off | Approve replacing an existing deployment directory with output for a different provider. Use separate Terraform state. |
-| `--region <region>` | Rust | provider default or spec region | Set the destination region. |
-| `--previous-out <dir>` | Rust | none | Preserve password mappings from an existing deployment when generating into a new directory. |
+| `--region <region>` | Rust | provider default or spec region | Set the destination region. Overrides the region in persistent settings. |
+| `--previous-out <dir>` | Rust | none | Preserve password mappings and persistent settings from an existing deployment when generating into a new directory. |
+| `--settings <file>` | Rust | `<out>/.dodeploy-settings.json` if present | Load [persistent upgrade settings](persistent-settings.md) and save a copy in the output directory. |
 | `--force` | Rust | off | Overwrite or remove conflicting generated output files, including modified and untracked regular files. Symbolic links remain protected. Cannot be combined with `--preview`. |
 | `--json` | Rust | off | One-line JSON envelope. Plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`. |
 

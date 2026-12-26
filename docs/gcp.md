@@ -97,6 +97,38 @@ Existing Terraform addresses and valid cloud resource names are preserved. Befor
 5. Grant the new per-service service accounts any additional permissions the application previously received through the default compute service account.
 6. Run `terraform plan` and inspect every replacement or deletion before applying.
 
+### Existing Cloud SQL databases and users
+
+Version 0.5.0 managed the Cloud SQL instance itself. Current output also manages application databases with `google_sql_database` and non-default application users with `google_sql_user`. The built-in PostgreSQL `postgres` and MySQL `mysql` databases and default administrative users are not added as separate resources. Additional databases referenced by the application receive their own `google_sql_database` resources.
+
+After initializing Terraform with the existing state, list the databases and users on each existing instance:
+
+```bash
+gcloud sql databases list --instance=db --project=PROJECT_ID
+gcloud sql users list --instance=db --project=PROJECT_ID
+terraform state list
+```
+
+Compare those names with each generated `google_sql_database` and `google_sql_user` in `data.tf`. Use the [persistent settings](persistent-settings.md) if the generated names need to match existing ones. For each existing object that is absent from Terraform state, import it. For a PostgreSQL instance named `db`, a database named `saas`, and a user named `saasadmin`:
+
+```bash
+terraform import google_sql_database.db projects/PROJECT_ID/instances/db/databases/saas
+terraform import google_sql_user.db PROJECT_ID/db/saasadmin
+```
+
+For a MySQL user, include the host, which DoDeploy sets to `%`:
+
+```bash
+terraform import google_sql_database.db projects/PROJECT_ID/instances/db/databases/saas
+terraform import google_sql_user.db 'PROJECT_ID/db/%/saasadmin'
+```
+
+Replace the Terraform labels, instance names, database names, and usernames with the values from your configuration. Importing changes Terraform state, so back it up first. Cloud SQL does not return existing user passwords during import. Set the generated user password variable to the password the application should use, and review the plan: applying can set that user's password to the supplied value. Coordinate any password change with the application.
+
+If a database or user does not exist, skip its import and let Terraform create it. Then initialize the database schema, grant the application the required permissions, and verify connectivity. In either case, create a new saved plan before applying and check that existing databases and users are not deleted or replaced.
+
+### Manual migrations
+
 The following changes need manual migration:
 
 - **Redis in production:** changing an existing Basic Redis instance to Standard HA, or enabling TLS, replaces the instance. The new configuration prevents destruction of production Redis. For a disposable cache, temporarily remove `prevent_destroy`, review the plan, and allow replacement. To retain data, export the old instance to Cloud Storage and create a separate Standard HA instance with a different name, AUTH, and TLS. Import the exported data into it. Remove the old Redis resource from Terraform state with `terraform state rm google_redis_instance.<label>`, change the generated Redis resource's `name` to the new instance name, and run `terraform import google_redis_instance.<label> projects/<project>/locations/<region>/instances/<new-name>`. Keep that name in subsequent configurations, review the plan, and delete the old instance only after applications work with the new one.

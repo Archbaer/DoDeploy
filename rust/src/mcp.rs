@@ -179,6 +179,7 @@ fn tool_definitions() -> Value {
                     "allowProviderChange": {"type": "boolean", "description": "Approve replacing an existing output directory with a different cloud provider"},
                     "region": {"type": "string", "description": "Destination cloud region"},
                     "previousOut": {"type": "string", "description": "Existing deployment directory from which to preserve password mappings when generating into a new directory"},
+                    "settings": {"type": "string", "description": "Path to persistent upgrade settings JSON; saved to the output directory when writing"},
                     "strictProduction": {"type": "boolean", "description": "Report all manual production requirements and warnings; return an error result if any remain"},
                 },
             },
@@ -464,6 +465,7 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
     for (key, target) in [
         ("region", &mut controls.region),
         ("previousOut", &mut controls.previous_out),
+        ("settings", &mut controls.settings),
     ] {
         match string_arg(args, key) {
             Ok(Some(value)) if value.trim().is_empty() => {

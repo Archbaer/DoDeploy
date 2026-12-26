@@ -51,7 +51,15 @@ For Azure production deployment, restricted database users, remote state, and up
 - If a generated file was modified, or an existing file is not tracked by the manifest and differs from the new output, generation stops before changing any files. `--force` permits overwriting or removing those conflicting regular files. Identical untracked files are adopted without `--force`.
 - Symbolic links and directories at generated file paths are always rejected. An invalid manifest must be restored or reviewed before retrying.
 - For output created before 0.6.0, see [Upgrading to 0.6.0](upgrading-to-0.6.0.md).
-- Preview (`--preview`, Rust) returns `preview: {filename: content}` and `files` names; it does not create the output directory.
+- Preview (`--preview`, Rust) returns `preview: {filename: content}` and `files` names; it does not create the output directory. It reports destination conflicts, including manually modified files, unmanaged files, and provider changes, as deferred items. It also includes a line diff for each changed existing file. Diffs are limited in length and redact some sensitive values; review the full files before sharing preview output.
+- Checksums treat CRLF and LF line endings as equivalent. Other edits remain protected. See [line endings](upgrading-to-0.6.0.md#line-endings).
+- Save recurring customizations in [persistent upgrade settings](persistent-settings.md).
+
+## Regeneration diagnostics
+
+When regenerating an existing deployment, or generating with `--previous-out`, DoDeploy compares the previous and new configuration. It reports removed stateful resources, changes to the Terraform backend, and changes to the region or budget as deferred items. These diagnostics also appear in previews, NDJSON, and MCP results, and `--fail-on-deferred` fails when they are present. The diagnostics allow intentional changes to be written; back up data and review a saved Terraform plan before applying. A generated `moved` block accounts for a resource that moved to another generated address.
+
+DoDeploy also scans custom `.tf` and `.tf.json` files in the output directory, or in the directory specified by `--previous-out`, for references to removed resources and input variables. A diagnostic names the custom file and the missing addresses. The custom file itself is preserved. Terraform `moved` and `removed` blocks used for migration are excluded from this check. Custom files that cannot be read, such as symbolic links, produce a diagnostic asking you to inspect them manually.
 - Render-stage `error` diagnostics (notably duplicate Terraform labels after sanitization) abort generation before any file is written; result status is `error`, exit `1`.
 - A write failure reports `output.write_failed` (stage `write`) and exits `1`. All files are staged before replacement. If a replacement fails, DoDeploy restores the previous files and reports any rollback failure. Individual file replacements are atomic; a process or machine crash can still interrupt a multi-file update.
 - Empty/unsupported renderer sections become warnings + `# TODO(dodeploy): section "<name>" failed to render` in place of content rather than silently disappearing.
@@ -64,7 +72,7 @@ For a new deployment, a single database uses `db_password`, and a single AWS Red
 
 Regeneration preserves the recorded mapping when datastores are added, removed, or reordered. Existing GCP instances that shared `db_password` retain that variable so their deployed passwords do not change. Removed datastores remain recorded in the manifest: restoring the same datastore restores its mapping, and a different datastore does not receive the removed datastore's password variable.
 
-When upgrading into a separate directory, pass `--previous-out <existing-directory>` (MCP: `previousOut`) to carry the existing password mappings into the new directory. This reads the previous deployment without changing it.
+When upgrading into a separate directory, pass `--previous-out <existing-directory>` (MCP: `previousOut`) to carry the existing password mappings and persistent settings into the new directory. This reads the previous deployment without changing it.
 
 ## Switching providers
 

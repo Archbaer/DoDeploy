@@ -352,15 +352,123 @@ pub(crate) fn provider_conflict(
     }
 }
 
+pub(crate) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "cannot read {}: expected a regular file; symbolic links and directories are preserved",
+            path.display()
+        ));
+    }
+    fs::read(path)
+        .map(Some)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
+
+/// Read unmanaged Terraform files that remain in the destination.
+pub(crate) fn custom_terraform(
+    dir: &str,
+    generated: &IndexMap<String, String>,
+    warnings: &mut Vec<crate::ir::Diagnostic>,
+) -> Result<IndexMap<String, String>, String> {
+    let path = output_path(dir);
+    if !path.exists() {
+        return Ok(IndexMap::new());
+    }
+    let manifest_file = read_existing(path, MANIFEST)?;
+    let manifest = parse_manifest(manifest_file.as_ref())?;
+    let mut result = BTreeMap::new();
+    for entry in
+        fs::read_dir(path).map_err(|error| format!("cannot read output directory: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("cannot read output directory: {error}"))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !(name.ends_with(".tf") || name.ends_with(".tf.json")) {
+            continue;
+        }
+        if generated.contains_key(&name)
+            || manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.files.contains_key(&name))
+        {
+            continue;
+        }
+        let content = read_regular(&entry.path()).and_then(|content| {
+            content
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(|_| format!("cannot inspect custom Terraform file {name}: invalid UTF-8"))
+        });
+        match content {
+            Ok(Some(content)) => {
+                result.insert(name, content);
+            }
+            Ok(None) => {}
+            Err(message) => warnings.push(crate::ir::Diagnostic::manual_requirement(
+                crate::ir::DiagnosticStage::Write,
+                format!("{message}; check this custom file for references to removed resources"),
+            )),
+        }
+    }
+    Ok(result.into_iter().collect())
+}
+
 pub(crate) struct WriteContext<'a> {
     pub metadata: DeploymentMetadata,
     pub previous: &'a PreviousDeployment,
     pub allow_provider_change: bool,
+    pub settings_copy: Option<Vec<u8>>,
 }
 
 #[cfg(test)]
 fn plan(dir: &Path, files: &IndexMap<String, String>, force: bool) -> Result<Vec<Change>, String> {
     plan_with_context(dir, files, force, None)
+}
+
+fn normalize_lf(content: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(content.len());
+    let mut i = 0;
+    while i < content.len() {
+        if content[i] == b'\r' && content.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        result.push(content[i]);
+        i += 1;
+    }
+    result
+}
+
+fn matches_checksum(content: &[u8], hash: &str) -> bool {
+    if hash == sha256(content) {
+        return true;
+    }
+    let normalized = normalize_lf(content);
+    normalized != content && hash == sha256(&normalized)
+}
+
+fn equivalent(a: &[u8], b: &[u8]) -> bool {
+    a == b || normalize_lf(a) == normalize_lf(b)
+}
+
+/// Inspect the destination without creating or locking it.
+pub(crate) fn preview_destination(
+    dir: &str,
+    files: &IndexMap<String, String>,
+    context: &WriteContext<'_>,
+) -> Result<(), String> {
+    let path = output_path(dir);
+    match fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot inspect output directory: {error}")),
+        Ok(_) => plan_with_context(path, files, false, Some(context)).map(|_| ()),
+    }
 }
 
 fn plan_with_context(
@@ -401,10 +509,17 @@ fn plan_with_context(
             if current.content == content.as_bytes() {
                 continue;
             }
+            let same = equivalent(&current.content, content.as_bytes());
+            // Preserve an equivalent read-only file; its normalized checksum
+            // remains valid for later regeneration.
+            if same && current.permissions.readonly() {
+                continue;
+            }
             let owned = manifest
                 .as_ref()
                 .and_then(|manifest| manifest.files.get(name));
-            let unchanged = owned.is_some_and(|hash| *hash == sha256(&current.content));
+            let unchanged =
+                owned.is_some_and(|hash| matches_checksum(&current.content, hash)) || same;
             if !force && (!unchanged || current.permissions.readonly()) {
                 let reason = match owned {
                     Some(_) if unchanged => "read-only",
@@ -427,7 +542,9 @@ fn plan_with_context(
                 continue;
             }
             if let Some(current) = read_existing(dir, name)? {
-                if !force && (*hash != sha256(&current.content) || current.permissions.readonly()) {
+                if !force
+                    && (!matches_checksum(&current.content, hash) || current.permissions.readonly())
+                {
                     conflicts.push(format!(
                         "{name} (obsolete file was modified or is read-only)"
                     ));
@@ -502,7 +619,7 @@ fn plan_with_context(
     manifest_content.push(b'\n');
     if manifest_file
         .as_ref()
-        .is_none_or(|existing| existing.content != manifest_content)
+        .is_none_or(|existing| !equivalent(&existing.content, &manifest_content))
     {
         if let Some(existing) = &manifest_file
             && existing.permissions.readonly()
@@ -516,6 +633,19 @@ fn plan_with_context(
             name: MANIFEST.to_string(),
             before: manifest_file,
             after: Some(manifest_content),
+        });
+    }
+    if let Some(content) = context.and_then(|context| context.settings_copy.as_ref()) {
+        let name = crate::settings::SETTINGS;
+        if read_existing(dir, name)?.is_some() {
+            return Err(format!(
+                "{name} changed during generation; retry after reviewing it"
+            ));
+        }
+        changes.push(Change {
+            name: name.to_string(),
+            before: None,
+            after: Some(content.clone()),
         });
     }
     Ok(changes)
