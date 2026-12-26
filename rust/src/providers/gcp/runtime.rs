@@ -94,6 +94,12 @@ impl Template {
     }
 
     fn render(&self) -> String {
+        if let [(true, value)] = self.parts.as_slice() {
+            if value.ends_with(".port") {
+                return format!("tostring({value})");
+            }
+            return value.clone();
+        }
         let mut out = String::from("\"");
         for (expr, value) in &self.parts {
             if *expr {
