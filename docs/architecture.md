@@ -67,8 +67,8 @@ Deterministic ordering is a design requirement: provider rules run in fixed orde
 4. **Interactive edits or spec.** Interview drivers edit the IR and derive the network again. Spec JSON is deserialized directly; defaults fill missing meta fields and omit network defaults if the object is absent. Specs must provide explicit targets, dependencies/security rules, and network flags they need.
 5. **Provider selection and rules.** CLI `--provider`/`--budget` override IR values (non-interactive Compose requires provider; spec uses its meta default unless overridden). Recommendations are computed from provider rule order with no cloud calls.
 6. **Rendering.** The provider renderer builds files and diagnostics from the IR. Secret keys are omitted from env blocks; unsupported states/sections become warnings + TODO lines. Duplicate service labels after Terraform sanitization produce an error diagnostic and abort generation before writes/preview.
-7. **Deferred scan.** Any line containing `TODO(dodeploy)` across rendered files is trimmed into `deferred`; non-empty sets status `deferred`.
-8. **Preview or write.** Preview returns the map without touching disk. Otherwise `write_tf_fileset` creates the output directory and writes each file, collecting write errors.
+7. **Deferred scan.** Shared generation adds registry outputs when registries exist. Any line containing `TODO(dodeploy)` across rendered files is trimmed into `deferred`, together with explicit manual-requirement diagnostics. `--strict-production` adds warnings and shared production requirements. A non-empty list sets status `deferred`.
+8. **Preview or write.** Preview returns the map without touching disk. Otherwise `write_tf_fileset` checks `.dodeploy-manifest.json`, protects modified and untracked files, stages changes, removes obsolete generated files, and restores previous files if a write fails.
 9. **Result.** CLI prints human text or one-line JSON (`schemaVersion: "1.0"`). In protocol mode JSON `result` events prefix `type: "result"`; MCP tools wrap the same JSON in text content, with domain errors as `isError: true`.
 
 ## ProjectIR
@@ -103,7 +103,7 @@ All drivers implement one synchronous trait (`ask_text`, `ask_select`, `ask_conf
 
 ## Golden parity
 
-The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (146 tests), `cargo llvm-cov` line gate (80%), release build, golden parity, and benchmark smoke.
+The 78 cases in `tests/golden/cases.json` freeze reviewed Rust CLI behavior. `scripts/golden-parity.mjs` compares stdout, stderr, exit code, and output trees byte-for-byte against the snapshots (only YAML parser prose normalized for `analyze-bad-yaml`). CI runs Rust `fmt`, `clippy -D warnings`, `cargo test --locked` (163 tests), `cargo llvm-cov` line gate (80%), release build, golden parity, and benchmark smoke.
 
 Excluded from goldens because they are environment- or runtime-dependent: `doctor`, help/banner/version text, and interactive TTY behavior. See [testing.md](testing.md).
 

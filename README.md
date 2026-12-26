@@ -73,8 +73,8 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 146 Rust tests pass. |
-| Rust distribution (0.5.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. `v0.5.0` GitHub Release assets, npm @archbaer/dodeploy@0.5.0 (latest), GitHub Packages, and Homebrew tap formula are published; macOS Developer ID signing/notarization remains pending. |
+| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 163 Rust tests pass. |
+| Rust distribution (0.6.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. The current source version is 0.6.0; the previously published release is 0.5.0, available through GitHub Releases, npm, GitHub Packages, and Homebrew; macOS Developer ID signing/notarization remains pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, managed MongoDB on GCP/Azure, extra public routes, GCP secret/registry wiring, and automated image build/push. AWS/Azure render provider secret injection and ECR/ACR pull paths; application auth/WAF and ACM certificate selection remain manual. |
 
@@ -117,7 +117,7 @@ macOS Developer ID signing/notarization and Linux binary signing are not impleme
 
 ## What it generates
 
-By default `generate` writes six files to `dodeploy-infra/`: `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`, `data.tf`, and `outputs.tf`. AWS additionally emits `ec2.tf` or `apprunner.tf` when those targets are used. Preview mode renders the same map without creating the output directory.
+By default `generate` writes six Terraform files to `dodeploy-infra/`: `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`, `data.tf`, and `outputs.tf`, plus `.dodeploy-manifest.json` to track generated content. See [Upgrading to 0.6.0](docs/upgrading-to-0.6.0.md) before regenerating an existing deployment. AWS additionally emits `ec2.tf` or `apprunner.tf` when those targets are used. Preview mode renders the same map without creating the output directory.
 
 | Workload | AWS | GCP | Azure |
 | --- | --- | --- | --- |

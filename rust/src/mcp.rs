@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::capabilities;
 use crate::compose::normalize_source;
 use crate::doctor::run_doctor;
-use crate::generate::{GenerateOptions, GenerateOutcome, generate_project};
+use crate::generate::{GenerateOptions, GenerateOutcome};
 use crate::ir::{Budget, Diagnostic, ProviderId};
 use crate::providers;
 use crate::result::{CommandDiagnostic, CommandResult, CommandStatus, cmd_diagnostic};
@@ -175,6 +175,8 @@ fn tool_definitions() -> Value {
                     "budget": {"type": "string", "enum": ["cheapest", "balanced", "production"]},
                     "out": {"type": "string", "description": "Output directory (writes files when provided)"},
                     "preview": {"type": "boolean", "description": "Render without writing files"},
+                    "force": {"type": "boolean", "description": "Overwrite or remove modified or unmanaged output files when writing"},
+                    "strictProduction": {"type": "boolean", "description": "Report all manual production requirements and warnings; return an error result if any remain"},
                 },
             },
         },
@@ -435,6 +437,26 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
         }
     };
 
+    let mut controls = crate::generate::GenerationControls::default();
+    for (key, target) in [
+        ("force", &mut controls.force),
+        ("strictProduction", &mut controls.strict_production),
+    ] {
+        match args.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(value)) => *target = *value,
+            Some(_) => {
+                return command_error(
+                    "generate",
+                    provider_arg,
+                    "input",
+                    format!("{key} must be a boolean"),
+                    "input.invalid",
+                );
+            }
+        }
+    }
+
     if path.is_none() && spec.is_none() {
         return command_error(
             "generate",
@@ -501,7 +523,18 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
         interview: false,
         preview,
     };
-    let outcome = generate_project(&options);
+    let outcome = match crate::generate::generate_project_with_controls(&options, None, controls) {
+        crate::generate::GenerateDriverOutcome::Outcome(outcome) => outcome,
+        crate::generate::GenerateDriverOutcome::Cancelled(message) => {
+            return command_error(
+                "generate",
+                provider,
+                "interview",
+                message,
+                "interview.failed",
+            );
+        }
+    };
     drop(spec_path);
 
     match outcome {
@@ -528,8 +561,13 @@ fn generate_tool(args: &Map<String, Value>) -> Value {
             result.recommendations = recommendations;
             result.files = files;
             result.preview = preview_files;
+            let strict_failed = controls.strict_production && !deferred.is_empty();
             result.deferred = deferred;
-            text_content(result.to_json())
+            if strict_failed {
+                tool_error(result.to_json())
+            } else {
+                text_content(result.to_json())
+            }
         }
         GenerateOutcome::Error {
             diagnostics,

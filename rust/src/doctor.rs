@@ -165,28 +165,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failing_binary_is_reported_as_found_but_failed() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "dodeploy-doctor-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("terraform-fail");
-        fs::write(
-            &script,
-            "#!/bin/sh\necho 'Error: something broke' >&2\nexit 2\n",
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).unwrap();
-        let check = probe_terraform(script.to_str().unwrap());
-        let _ = fs::remove_dir_all(&dir);
+        // Checked-in executables avoid ETXTBSY when parallel tests fork while
+        // another thread is writing a newly created executable.
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/terraform-fail");
+        let check = probe_terraform(script);
         assert!(!check.ok);
         assert!(check.detail.contains("failed"), "{}", check.detail);
         assert!(check.detail.contains("exit status: 2"), "{}", check.detail);
@@ -201,24 +183,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn successful_binary_reports_version() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "dodeploy-doctor-ok-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("terraform-ok");
-        fs::write(&script, "#!/bin/sh\necho 'Terraform v1.9.8'\n").unwrap();
-        let mut permissions = fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).unwrap();
-        let check = probe_terraform(script.to_str().unwrap());
-        let _ = fs::remove_dir_all(&dir);
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/terraform-ok");
+        let check = probe_terraform(script);
         assert!(check.ok);
         assert_eq!(check.detail, "found (v1.9.8)");
     }

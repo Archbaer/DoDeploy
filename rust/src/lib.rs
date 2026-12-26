@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod compose;
+pub mod deferred;
 pub mod doctor;
 pub mod generate;
 pub mod hcl;

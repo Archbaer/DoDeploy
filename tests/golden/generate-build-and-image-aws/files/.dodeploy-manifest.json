@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "files": {
+    "compute.tf": "b8e2ee91c0c2389c6229ec39531a0fc722c2a47af5498516400ced19ba50ac09",
+    "data.tf": "f447738a656c0914fa5a7bf20fcf01b357ddd7d96f40afb108a7895cce9eeb39",
+    "network.tf": "402a79993df2428772aea1709d9d31d2d1952fb82054400b84ec1939d5d4d1ec",
+    "outputs.tf": "f447738a656c0914fa5a7bf20fcf01b357ddd7d96f40afb108a7895cce9eeb39",
+    "providers.tf": "b7dcc13a0d5f967c17604529eeb6dadd465b636b4646aa78cce120abf2867b63",
+    "variables.tf": "3e331455b95b0a6d87ce1a3d57d09ebe807cda5f1817c07ba8b20cb0aa496d1e"
+  }
+}

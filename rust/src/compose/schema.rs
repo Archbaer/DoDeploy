@@ -20,6 +20,7 @@ pub(super) struct ComposeService {
     pub(super) entrypoint: Option<Argv>,
     pub(super) profiles: Vec<String>,
     pub(super) deploy: Option<DeploySpec>,
+    pub(super) additional_mounts: Vec<String>,
 }
 
 pub(super) struct BuildSpec {
@@ -51,6 +52,7 @@ pub(super) enum ComposeVolume {
     Long {
         kind: Option<String>,
         source: Option<String>,
+        target: String,
     },
 }
 

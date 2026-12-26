@@ -1,8 +1,8 @@
 # CLI reference
 
-The Rust CLI (`rust/`) implements package version `0.5.0` and JSON `schemaVersion: "1.0"`:
+The Rust CLI (`rust/`) implements package version `0.6.0` and JSON `schemaVersion: "1.0"`:
 
-- `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; `generate` flags include `--interview`, `--spec`, `--preview`, `--protocol <name>`, and `--fail-on-deferred`.
+- `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; `generate` flags include `--interview`, `--spec`, `--preview`, `--protocol <name>`, `--force`, `--fail-on-deferred`, and `--strict-production`.
 
 Non-interview behavior matches the frozen golden corpus (78 cases). See [Agent guide](agent-guide.md) for spec/preview/MCP workflows and [Interview](interview.md) for TTY/NDJSON details.
 
@@ -19,7 +19,7 @@ Commands:
   mcp           Run a synchronous MCP server over stdio (newline-delimited JSON-RPC 2.0)
 ```
 
-No subcommand prints help. `--help` exits 0. `--version` prints `dodeploy 0.5.0`.
+No subcommand prints help. `--help` exits 0. `--version` prints `dodeploy 0.6.0`.
 
 Parse/usage errors exit `1` (not `2`). With `--json` on `analyze`/`generate`/`doctor` (or `capabilities`), malformed usage is returned as a one-line JSON envelope with diagnostic `cli.usage_error`, stage `cli`; without `--json` it prints to stderr. With `--protocol ndjson`, usage errors are emitted as a protocol `result` event.
 
@@ -62,7 +62,9 @@ dodeploy generate [PATH] [OPTIONS]
 | `--spec <file\|->` | Rust | — | Read ProjectIR JSON from a file or stdin (`-`). Implies non-interactive; conflicts with `PATH`; `--json` is allowed because no interview runs. |
 | `--preview` | Rust | off | Render and return files in the result; do not create/write output directory. |
 | `--protocol <name>` | Rust | — | `ndjson` is implemented. Any other value returns `protocol.unsupported` (stage `input`). `--protocol ndjson` implies interview when no `--spec`; `--json` may accompany it and emits only protocol events. |
-| `--fail-on-deferred` | Rust | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`; result `status` still reports `deferred`. |
+| `--fail-on-deferred` | Rust | off | Exit `1` when generated files or preview contain `TODO(dodeploy)`, or diagnostics report manual requirements; result `status` still reports `deferred`. |
+| `--strict-production` | Rust | off | Include all warnings and shared production requirements in `deferred`, and exit `1` if any remain. Files are still written for review. |
+| `--force` | Rust | off | Overwrite or remove conflicting generated output files, including modified and untracked regular files. Symbolic links remain protected. Cannot be combined with `--preview`. |
 | `--json` | Rust | off | One-line JSON envelope. Plain `--json` with interview (without `--protocol ndjson`) returns `interview.json_unsupported`. |
 
 ### Interview and non-interactive selection
@@ -75,9 +77,9 @@ dodeploy generate [PATH] [OPTIONS]
 
 ### Output behavior
 
-- Default write: creates `--out` then writes all rendered files. If render produces any `error` diagnostic (for example duplicate labels after Terraform name sanitization), nothing is written and exit is 1.
+- Default write: creates `--out`, writes all rendered files, and records checksums in `.dodeploy-manifest.json`. Regeneration removes obsolete files tracked by that manifest and protects modified or untracked files. See [Generated Terraform](generated-terraform.md#write-preview-and-error-behavior). If render produces any `error` diagnostic (for example duplicate labels after Terraform name sanitization), nothing is written and exit is 1.
 - `--preview`: returns `preview` map of filename → content and `files` list of filenames; `status` is `success` or `deferred`; does not create the directory. JSON `preview` is omitted on writes.
-- `status` is `deferred` when any generated file contains `TODO(dodeploy)`; exit remains 0 unless `--fail-on-deferred` is set, in which case exit is 1. Otherwise `status` is `success`.
+- `status` is `deferred` when any generated file contains `TODO(dodeploy)` or a diagnostic reports a manual requirement; exit remains 0 unless `--fail-on-deferred` or `--strict-production` is set, in which case exit is 1. Otherwise `status` is `success`.
 - Non-JSON output prints written/preview files, recommendations count, diagnostics, deferred items, and `Next: cd <out> && terraform init && terraform plan`.
 - Spec input requires `meta.name` in JSON; `--name` does not fill it. Defaults in spec: meta `region: us-east-1`, `source: compose`, `provider: aws`, `budget: balanced`; compute/datastores/storage empty; omitted network uses default VPC/CIDR values.
 
@@ -110,7 +112,7 @@ dodeploy capabilities [--json]
 Prints the capability manifest as one-line JSON; `--json` is accepted and makes no difference because the manifest is always JSON. No files or network I/O.
 
 ```json
-{"schemaVersion":"1.0","command":"capabilities","version":"0.5.0","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
+{"schemaVersion":"1.0","command":"capabilities","version":"0.6.0","providers":[{"id":"aws","targets":["fargate","apprunner","ec2"]},{"id":"gcp","targets":[]},{"id":"azure","targets":[]}],"budgets":["cheapest","balanced","production"],"commands":["analyze","generate","doctor","capabilities","mcp"]}
 ```
 
 Note: `targets` lists explicit runtime-target choices currently modeled per provider; GCP and Azure currently report empty arrays because their renderers do not expose AWS-style target selection.
@@ -150,7 +152,7 @@ Every `--json` command result (and the protocol `result` event) is a single JSON
 | `recommendations` | array | Each `{ruleId, severity, message, rationale, costTier?, accepted?}`; recommendation severity `info` \| `suggestion` \| `warning`; cost tier `free` \| `low` \| `medium` \| `high`. Current rules omit `accepted`. |
 | `files` | string[] | Written filenames, or preview filenames when previewing; empty for analyze/doctor/errors. Ordered by provider renderer. |
 | `preview` | optional object | Map of filename → rendered content for preview. Omitted when written. |
-| `deferred` | string[] | Trimmed lines containing `TODO(dodeploy)` from rendered files. |
+| `deferred` | string[] | Trimmed lines containing `TODO(dodeploy)` from rendered files, plus explicit manual-requirement diagnostics. With `--strict-production`, also includes warnings and shared production requirements. |
 | `checks` | optional array | Doctor only; each `{id, label, ok, critical, detail}`. |
 
 Diagnostic `code` values:

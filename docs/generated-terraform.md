@@ -42,15 +42,19 @@ terraform plan
 
 ## Write, preview, and error behavior
 
-- Normal generation writes all rendered files into `--out`; CLI result `files` lists written basenames.
+- Normal generation writes all rendered files into `--out`; CLI result `files` lists written Terraform basenames. It also writes `.dodeploy-manifest.json`, which records SHA-256 checksums of the generated files. Commit this manifest with the Terraform files.
+- Regeneration updates unchanged generated files and removes generated files that are no longer emitted. Unrelated files, including custom Terraform and Terraform state, are preserved.
+- If a generated file was modified, or an existing file is not tracked by the manifest and differs from the new output, generation stops before changing any files. `--force` permits overwriting or removing those conflicting regular files. Identical untracked files are adopted without `--force`.
+- Symbolic links and directories at generated file paths are always rejected. An invalid manifest must be restored or reviewed before retrying.
+- For output created before 0.6.0, see [Upgrading to 0.6.0](upgrading-to-0.6.0.md).
 - Preview (`--preview`, Rust) returns `preview: {filename: content}` and `files` names; it does not create the output directory.
 - Render-stage `error` diagnostics (notably duplicate Terraform labels after sanitization) abort generation before any file is written; result status is `error`, exit `1`.
-- A write failure reports `output.write_failed` (stage `write`) and exits `1`. Rendering is completed before writing, but the write loop itself is not a cross-file transaction.
+- A write failure reports `output.write_failed` (stage `write`) and exits `1`. All files are staged before replacement. If a replacement fails, DoDeploy restores the previous files and reports any rollback failure. Individual file replacements are atomic; a process or machine crash can still interrupt a multi-file update.
 - Empty/unsupported renderer sections become warnings + `# TODO(dodeploy): section "<name>" failed to render` in place of content rather than silently disappearing.
 
 ## `TODO(dodeploy)` and `deferred`
 
-After rendering, every generated file is scanned for lines containing `TODO(dodeploy)`. Trimmed matching lines are returned in `deferred`. If any exist:
+After rendering, every generated file is scanned for lines containing `TODO(dodeploy)`. Trimmed matching lines are returned in `deferred`, followed by diagnostics that explicitly report manual requirements. If any exist:
 
 - `CommandResult.status` is `"deferred"` (exit `0`).
 - Human output lists deferred items and tells you to review them before `terraform apply`.
@@ -69,6 +73,31 @@ Common deferred categories:
 | Service discovery / secrets / registries | AWS Cloud Map FQDN rewrite + Secrets Manager + ECR and Azure Container Apps internal FQDN/secret/ACR are rendered; GCP and some target-specific paths (App Runner/EC2 secrets, GCP Artifact Registry/Secret Manager) remain deferred. |
 
 TODO comments are HCL comments. Names interpolated into them are escaped so newlines/quotes cannot break out into HCL; Rust provider tests assert secret values are not printed (`rust/src/providers/*/tests.rs`). Secret `_FILE` translation removes the file-path env and injects the base env variable (`DATABASE_DSN`, `REDIS_DSN`, or a sensitive variable); verify the application reads the base variable when not using a file mount.
+
+### Reporting manual requirements from providers
+
+Providers can report manual work in either of two ways:
+
+- Emit a `# TODO(dodeploy): ...` comment in generated Terraform. Use this when the operator should see the requirement in the infrastructure files.
+- Add `Diagnostic::manual_requirement(DiagnosticStage::Render, message)` to `RenderResult.diagnostics`. Use this when the requirement should appear in CLI, JSON, and MCP results without adding a Terraform comment.
+
+Both forms are included in `deferred` and cause `--fail-on-deferred` to exit with status 1. Describe the affected service or datastore and the action required. Do not include secret values. Remove the requirement when the provider implements the feature. Ordinary warnings remain warnings during normal generation and also block `--strict-production`, so provider-specific warnings are covered without changing the shared generator.
+
+### Strict production checks
+
+```bash
+dodeploy generate docker-compose.yaml --provider aws --budget production --no-interview --strict-production
+```
+
+`--strict-production` includes all default deferred items, every warning diagnostic, and shared checks for image publishing, datastore initialization, secret-file delivery, stateful workloads, persistent volumes, AWS EC2 and App Runner secrets, optional AWS TLS certificates, and partial remote backends. If any remain, the command exits with status 1. Like `--fail-on-deferred`, it still writes the generated files or returns the preview so that the operator can review them. The flag checks whichever budget is selected; combine it with `--budget production` for production infrastructure.
+
+The generator cannot observe manual actions performed later. After reviewing the requirements, complete them during deployment and use the normal generation command for subsequent regeneration.
+
+### Images, registries, and database initialization
+
+When generated Terraform contains container registries, `outputs.tf` includes `dodeploy_container_registries`, a map from registry resource addresses to registry URLs, unless existing provider outputs already expose every registry. Create the registries first, build and push images using each service's original build settings, and then deploy the applications.
+
+Managed datastores provide their own persistent storage for standard data volumes. DoDeploy does not transfer custom datastore commands, entrypoints, builds, or initialization and configuration mounts. Each discarded setting produces a warning and a deferred item. Run initialization scripts and database migrations before starting applications. See the [deployment and upgrade guide](upgrading-to-0.6.0.md#database-initialization-and-deployment-order).
 
 ## Safety defaults in output
 

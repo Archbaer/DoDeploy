@@ -90,7 +90,13 @@ export function verifyTerraform(dir, options) {
   }
 `
       : "";
-  const contract = `mock_provider "${providerName}" {${mockData}}\nrun "catalog_mock_plan" {\n  command = plan\n}\n`;
+  const assertions = (options.assertions ?? [])
+    .map(
+      (assertion) =>
+        `  assert {\n    condition = ${assertion.condition}\n    error_message = ${JSON.stringify(assertion.message)}\n  }\n`,
+    )
+    .join("");
+  const contract = `mock_provider "${providerName}" {${mockData}}\nrun "catalog_mock_plan" {\n  command = plan\n${assertions}}\n`;
   const testPath = join(dir, "catalog.tftest.hcl");
   const varsPath = join(dir, "catalog.auto.tfvars.json");
   const variableSource = existsSync(join(dir, "variables.tf"))
@@ -122,6 +128,12 @@ export function verifyTerraform(dir, options) {
                       : "synthetic-test-value",
     ]),
   );
+  for (const [name, value] of Object.entries(options.variables ?? {})) {
+    if (!names.includes(name)) {
+      throw new Error(`cannot override undeclared Terraform variable: ${name}`);
+    }
+    values[name] = value;
+  }
   writeFileSync(testPath, contract);
   writeFileSync(varsPath, JSON.stringify(values, null, 2));
   // Test-only files are deliberately retained for failure artifact inspection.

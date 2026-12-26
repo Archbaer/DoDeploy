@@ -7,9 +7,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use dodeploy::capabilities;
 use dodeploy::compose;
 use dodeploy::doctor::run_doctor;
-use dodeploy::generate::{
-    GenerateDriverOutcome, GenerateOptions, GenerateOutcome, generate_project_with_driver,
-};
+use dodeploy::generate::{GenerateDriverOutcome, GenerateOptions, GenerateOutcome};
 use dodeploy::interview::{ClackDriver, NdjsonDriver, result_event_json};
 use dodeploy::ir::{Budget, Diagnostic, ProviderId};
 use dodeploy::mcp;
@@ -76,6 +74,12 @@ enum Commands {
         /// exit non-zero when generated output still contains deferred TODO items
         #[arg(long)]
         fail_on_deferred: bool,
+        /// overwrite or remove modified or unmanaged generated files
+        #[arg(long, conflicts_with = "preview")]
+        force: bool,
+        /// exit non-zero when any manual production requirement or warning remains
+        #[arg(long)]
+        strict_production: bool,
         /// machine protocol (ndjson)
         #[arg(long, value_name = "name")]
         protocol: Option<String>,
@@ -165,6 +169,8 @@ fn main() -> ExitCode {
             preview,
             protocol,
             fail_on_deferred,
+            force,
+            strict_production,
             json,
         }) => run_generate(
             path.as_deref(),
@@ -177,6 +183,10 @@ fn main() -> ExitCode {
             preview,
             protocol.as_deref(),
             fail_on_deferred,
+            dodeploy::generate::GenerationControls {
+                force,
+                strict_production,
+            },
             json,
         ),
         Some(Commands::Capabilities { json: _ }) => {
@@ -375,6 +385,7 @@ fn run_generate(
     preview: bool,
     protocol: Option<&str>,
     fail_on_deferred: bool,
+    controls: dodeploy::generate::GenerationControls,
     json: bool,
 ) -> ExitCode {
     let protocol_mode = protocol == Some("ndjson");
@@ -484,12 +495,12 @@ fn run_generate(
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
         let mut driver = NdjsonDriver::new(std::io::BufReader::new(stdin.lock()), stdout);
-        generate_project_with_driver(&options, Some(&mut driver))
+        dodeploy::generate::generate_project_with_controls(&options, Some(&mut driver), controls)
     } else if interview {
         let mut driver = ClackDriver;
-        generate_project_with_driver(&options, Some(&mut driver))
+        dodeploy::generate::generate_project_with_controls(&options, Some(&mut driver), controls)
     } else {
-        generate_project_with_driver(&options, None)
+        dodeploy::generate::generate_project_with_controls(&options, None, controls)
     };
     let outcome = match driver_outcome {
         GenerateDriverOutcome::Outcome(outcome) => outcome,
@@ -518,7 +529,13 @@ fn run_generate(
             recommendations,
             deferred,
         } => {
-            let fail_deferred = deferred_fails(fail_on_deferred, &deferred);
+            let fail_deferred =
+                deferred_fails(fail_on_deferred || controls.strict_production, &deferred);
+            let check_flag = if controls.strict_production {
+                "--strict-production"
+            } else {
+                "--fail-on-deferred"
+            };
             if protocol_mode || json {
                 let status = if deferred.is_empty() {
                     CommandStatus::Success
@@ -568,7 +585,7 @@ fn run_generate(
                     }
                 }
                 if fail_deferred {
-                    eprintln!("\nDeferred items remain (--fail-on-deferred).");
+                    eprintln!("\nDeferred items remain ({check_flag}).");
                 }
                 return if fail_deferred {
                     ExitCode::from(1)
@@ -596,7 +613,7 @@ fn run_generate(
                 println!("\nReview the TODO items before running terraform apply.");
             }
             if fail_deferred {
-                eprintln!("\nDeferred items remain (--fail-on-deferred).");
+                eprintln!("\nDeferred items remain ({check_flag}).");
                 return ExitCode::from(1);
             }
             println!("\nNext: cd {out} && terraform init && terraform plan");
