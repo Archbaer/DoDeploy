@@ -2,13 +2,14 @@
 
 DoDeploy turns Compose files, an interactive interview, or a ProjectIR JSON spec into editable Terraform for AWS, GCP, and Azure. It runs locally and never provisions resources.
 
-Current state: the Rust CLI in `rust/` is the implementation; package version is 0.5.0, and `v0.5.0` GitHub Release assets, npm `@archbaer/dodeploy@0.5.0` (latest), GitHub Packages, and the Homebrew tap formula are published. It passes all 78 frozen golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. The TypeScript oracle has been retired.
+Current state: the Rust CLI in `rust/` is the implementation; package version is 0.6.0. The previously published release is 0.5.0, available through GitHub Releases, npm, GitHub Packages, and Homebrew. See [Upgrading to 0.6.0](upgrading-to-0.6.0.md). It passes all 78 frozen golden cases and adds capability/spec/preview, NDJSON interview, and an MCP server. The TypeScript oracle has been retired.
 
 ## Start here
 
 | Goal | Document |
 | --- | --- |
 | Install or build the CLI | [install.md](install.md) |
+| Upgrade an existing deployment | [upgrading-to-0.6.0.md](upgrading-to-0.6.0.md) |
 | Commands, flags, envelope, exit and error codes | [cli-reference.md](cli-reference.md) |
 | Drive DoDeploy from an LLM/agent | [agent-guide.md](agent-guide.md) |
 | Interactive TTY and NDJSON interview behavior | [interview.md](interview.md) |
@@ -40,4 +41,4 @@ flowchart LR
 - Analysis and generation call no cloud APIs. `terraform init/plan/apply` are separate, user-run steps.
 - Agent surfaces: `capabilities`, `generate --spec`, `--preview`, `--protocol ndjson`, `mcp`.
 - Generated output is a starter. Review every `TODO(dodeploy)` item and Terraform plan before applying.
-- 78 golden cases (`tests/golden/cases.json`) compare Rust stdout, stderr, exit code, and files byte-for-byte against frozen snapshots; Rust has 146 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.
+- 78 golden cases (`tests/golden/cases.json`) compare Rust stdout, stderr, exit code, and files byte-for-byte against frozen snapshots; Rust has 163 tests. CI verifies Terraform formatting, initialization, validation, and mocked plans for all three providers on Terraform 1.9.8.

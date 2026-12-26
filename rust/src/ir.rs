@@ -679,6 +679,23 @@ impl Diagnostic {
             rule_id: None,
         }
     }
+
+    /// Report work that an operator must complete before deploying.
+    /// The diagnostic is included in the generation result's `deferred` list.
+    pub fn manual_requirement(stage: DiagnosticStage, message: impl Into<String>) -> Self {
+        Self {
+            stage,
+            severity: DiagnosticSeverity::Warning,
+            message: message.into(),
+            rule_id: Some("manual-requirement".to_string()),
+        }
+    }
+
+    pub fn is_manual_requirement(&self) -> bool {
+        self.rule_id
+            .as_deref()
+            .is_some_and(|id| id == "manual-requirement" || id.starts_with("manual."))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

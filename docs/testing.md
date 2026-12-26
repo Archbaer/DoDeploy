@@ -6,7 +6,7 @@ DoDeploy has three verification layers: Rust tests, golden output parity, and st
 
 | Layer | Command | Scope |
 | --- | --- | --- |
-| Rust tests | `cd rust && cargo test --locked` | 146 tests embedded in modules: compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor. CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked`. |
+| Rust tests | `cd rust && cargo test --locked` | 163 tests embedded in modules: compose, IR validation, HCL, interview/greenfield/NDJSON, providers, capabilities, MCP, generate, result, doctor. CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked`. |
 | Rust coverage | `cd rust && cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only` | CI job `rust-coverage` gates total line coverage at 80%; local baseline is ~83.5%. Requires `cargo-llvm-cov` and `llvm-tools-preview`. |
 | Golden parity | `npm run test:golden` (requires release binary) | 78 cases against frozen snapshots; exact stdout, stderr, exit status, and generated files. |
 | Strict Terraform suite | `npm run test:terraform` | `tests/terraform/**/*.test.mjs` via `vitest.terraform.config.mjs`; generates with the Rust binary; Terraform 1.9.8 and Python 3 required. |
@@ -27,6 +27,8 @@ DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.mjs
 2. `terraform init -backend=false -input=false -no-color` (downloads/caches providers, no remote backend)
 3. `terraform validate -json` (must report valid, zero errors)
 4. `terraform test -no-color` with a generated `catalog.tftest.hcl` using `mock_provider "<aws|google|azurerm>"` and a `run` block with `command = plan`, plus synthetic `TF_VAR_*` values (`db_password`, image URIs, region/project/CIDR). AWS mock data sources supply realistic availability zones, partition, and AMI.
+
+`tests/terraform/production-shared.test.mjs` checks production minishop, HTTPS, multiple databases, secret redaction, naming collisions, and protected regeneration. `verifyTerraform` accepts optional `variables` overrides and Terraform test `assertions` for checking planned values. A real deployment to a disposable cloud account is still needed to verify cloud-specific behavior before a release.
 
 Invalid scenarios assert expected diagnostics and that no partial output (or a preserved unwritable target file) remains. The helper sets `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, no color, long timeouts (600s per test), and disables file parallelism because the shared provider cache is not concurrent-writer safe. Logs (`terraform-format.log`, `terraform-init.log`, `terraform-validation.json`, `terraform-test.log`) stay in each temporary output directory; CI uploads `terraform-junit.xml` and `/tmp/dodeploy-*` evidence artifacts.
 
@@ -57,7 +59,7 @@ Expected success output is `golden parity OK: 78 cases (rust)`. On mismatch it p
 
 ## Rust tests
 
-`cargo test --locked` currently lists 146 tests. They cover:
+`cargo test --locked` currently lists 163 tests. They cover:
 
 - Compose normalization fixtures and edge cases (ports, profiles/anchors, volumes, env shapes, invalid IR, healthcheck, version defaults).
 - Provider recommendations/render behavior for AWS/GCP/Azure, deferred TODO escaping, database version mapping.
@@ -75,4 +77,4 @@ Rust CI also checks formatting and warnings, builds the release binary, runs gol
 - Golden parity intentionally omits `doctor`, human help/banner/version, and TTY prompts. Changing presentation text does not require golden updates, but changing JSON or generated HCL does.
 - Generated HCL validation proves formatting/init/validate/mock plan; it does not prove cloud provisioning or runtime behavior.
 - Do not weaken strict Terraform checks, exact-version guards, or parser-normalization exceptions to make a change pass; fix the underlying output instead.
-- Rust is the implementation and 0.5.0 release distribution. See [ci.md](ci.md) for exact CI workflow wiring.
+- Rust is the implementation and 0.6.0 release distribution. See [ci.md](ci.md) for exact CI workflow wiring.

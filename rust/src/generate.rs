@@ -11,7 +11,7 @@ use crate::ir::{
     ProviderId, Recommendation, Source,
 };
 use crate::providers;
-use crate::write::write_tf_fileset;
+use crate::write::write_tf_fileset_with_force;
 
 pub struct GenerateOptions<'a> {
     pub compose_path: Option<&'a str>,
@@ -22,6 +22,13 @@ pub struct GenerateOptions<'a> {
     pub out_dir: &'a str,
     pub interview: bool,
     pub preview: bool,
+}
+
+/// Additional controls for protecting output and checking deployment readiness.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GenerationControls {
+    pub force: bool,
+    pub strict_production: bool,
 }
 
 pub enum GenerateOutcome {
@@ -108,7 +115,15 @@ pub fn generate_project_with_driver(
     options: &GenerateOptions<'_>,
     driver: Option<&mut dyn InterviewDriver>,
 ) -> GenerateDriverOutcome {
-    match generate_project_inner(options, driver) {
+    generate_project_with_controls(options, driver, GenerationControls::default())
+}
+
+pub fn generate_project_with_controls(
+    options: &GenerateOptions<'_>,
+    driver: Option<&mut dyn InterviewDriver>,
+    controls: GenerationControls,
+) -> GenerateDriverOutcome {
+    match generate_project_inner(options, driver, controls) {
         Ok(outcome) => GenerateDriverOutcome::Outcome(outcome),
         Err(InterviewError::Cancelled(message)) => GenerateDriverOutcome::Cancelled(message),
         Err(InterviewError::Failed(message)) => GenerateDriverOutcome::Outcome(error_outcome(
@@ -121,6 +136,7 @@ pub fn generate_project_with_driver(
 fn generate_project_inner(
     options: &GenerateOptions<'_>,
     driver: Option<&mut dyn InterviewDriver>,
+    controls: GenerationControls,
 ) -> Result<GenerateOutcome, InterviewError> {
     let mut diagnostics = Vec::new();
     let from_spec = options.spec_path.is_some();
@@ -249,7 +265,7 @@ fn generate_project_inner(
 
     let provider = ir.meta.provider;
     let recommendations = providers::recommendations(provider, &ir);
-    let rendered = providers::render(provider, &ir);
+    let mut rendered = providers::render(provider, &ir);
     diagnostics.extend(rendered.diagnostics);
 
     if diagnostics
@@ -259,14 +275,14 @@ fn generate_project_inner(
         return Ok(error_outcome(Some(provider), diagnostics));
     }
 
-    let deferred = rendered
-        .files
-        .values()
-        .flat_map(|content| content.split('\n'))
-        .filter(|line| line.contains("TODO(dodeploy)"))
-        .map(str::trim)
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    crate::deferred::add_registry_outputs(&mut rendered.files);
+    let deferred = crate::deferred::collect(
+        &ir,
+        provider,
+        &rendered.files,
+        &diagnostics,
+        controls.strict_production,
+    );
 
     if options.preview {
         return Ok(GenerateOutcome::Success {
@@ -279,13 +295,14 @@ fn generate_project_inner(
         });
     }
 
-    let files_written = match write_tf_fileset(options.out_dir, &rendered.files) {
-        Ok(written) => written,
-        Err(message) => {
-            diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
-            return Ok(error_outcome(Some(provider), diagnostics));
-        }
-    };
+    let files_written =
+        match write_tf_fileset_with_force(options.out_dir, &rendered.files, controls.force) {
+            Ok(written) => written,
+            Err(message) => {
+                diagnostics.push(Diagnostic::error(DiagnosticStage::Write, message));
+                return Ok(error_outcome(Some(provider), diagnostics));
+            }
+        };
 
     Ok(GenerateOutcome::Success {
         provider,

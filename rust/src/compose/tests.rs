@@ -514,7 +514,18 @@ fn minishop_expose_contracts_and_app_topology() {
         "../../../tests/compose/fixtures/minishop.yaml"
     ))
     .unwrap();
-    assert!(normalized.diagnostics.is_empty());
+    assert_eq!(
+        normalized.diagnostics.len(),
+        3,
+        "{:?}",
+        normalized.diagnostics
+    );
+    assert!(
+        normalized
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.is_manual_requirement())
+    );
     let ir = &normalized.ir;
     assert_eq!(
         ir.compute

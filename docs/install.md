@@ -1,13 +1,13 @@
 # Install
 
-DoDeploy 0.5.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. `v0.5.0` GitHub Release assets and npm `@archbaer/dodeploy@0.5.0` (latest) are published.
+DoDeploy 0.6.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. The previously published release is `v0.5.0`; until 0.6.0 is published, build 0.6.0 from source. See [Upgrading to 0.6.0](upgrading-to-0.6.0.md) before regenerating an existing deployment.
 
 | Channel | Command / artifact |
 | --- | --- |
 | Homebrew | `brew tap archbaer/tap && brew trust archbaer/tap && brew install dodeploy` |
 | Curl installer | `curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh \| sh` |
 | npm wrapper | `npx @archbaer/dodeploy@latest` or `npm install -g @archbaer/dodeploy` |
-| GitHub Release assets | `dodeploy-v0.5.0-<target>.tar.gz`, `SHA256SUMS`, `dodeploy.rb` on tag `v0.5.0` |
+| GitHub Release assets | `dodeploy-v0.6.0-<target>.tar.gz`, `SHA256SUMS`, `dodeploy.rb` on tag `v0.6.0` |
 | Source | `cargo build --release --locked` in `rust/` |
 
 The npm package bundles native binaries for macOS arm64/x86_64 and Linux x64/arm64 (musl); the JS entrypoint only selects and executes the platform binary. No Node runtime is used by the `dodeploy` binary itself.
@@ -35,7 +35,7 @@ Pass options through `sh -s --` when piping:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh \
-  | sh -s -- --version 0.5.0 --dir "$HOME/bin" --no-modify-path
+  | sh -s -- --version 0.6.0 --dir "$HOME/bin" --no-modify-path
 ```
 
 | Option | Environment | Effect |
@@ -63,7 +63,7 @@ npm install -g @archbaer/dodeploy
 dodeploy --version
 ```
 
-The Rust wrapper package `@archbaer/dodeploy@0.5.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. `0.5.0` published to npmjs as `latest` with provenance using the package-scoped `NPM_TOKEN` fallback while npm rejects immutable GitHub OIDC subjects (npm/cli#9969); Trusted Publishing/OIDC remains configured for future releases, and GitHub Packages uses the workflow token. Old `0.3.2` remains addressable by explicit version.
+The Rust wrapper package `@archbaer/dodeploy@0.6.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. `0.5.0` published to npmjs as `latest` with provenance using the package-scoped `NPM_TOKEN` fallback while npm rejects immutable GitHub OIDC subjects (npm/cli#9969); Trusted Publishing/OIDC remains configured for future releases, and GitHub Packages uses the workflow token. Old `0.3.2` remains addressable by explicit version.
 
 ## Rust from source
 

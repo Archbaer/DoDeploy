@@ -223,6 +223,19 @@ pub(super) fn validate_service(
         entrypoint,
         profiles,
         deploy,
+        additional_mounts: ["configs", "tmpfs", "volumes_from"]
+            .into_iter()
+            .filter(|field| {
+                mapping.get(*field).is_some_and(|value| match value {
+                    Value::Null => false,
+                    Value::Sequence(items) => !items.is_empty(),
+                    Value::Mapping(items) => !items.is_empty(),
+                    Value::String(text) => !text.is_empty(),
+                    _ => true,
+                })
+            })
+            .map(str::to_string)
+            .collect(),
     }
 }
 
@@ -504,7 +517,6 @@ pub(super) fn validate_volumes(
                         continue;
                     }
                 };
-                let _ = target;
                 let mut valid = true;
                 let mut kind = None;
                 if let Some(value) = mapping.get("type") {
@@ -521,7 +533,11 @@ pub(super) fn validate_volumes(
                     }
                 }
                 if valid {
-                    volumes.push(ComposeVolume::Long { kind, source });
+                    volumes.push(ComposeVolume::Long {
+                        kind,
+                        source,
+                        target: target.clone(),
+                    });
                 } else {
                     issues.push(Issue::new(&item_path, "Invalid input"));
                 }

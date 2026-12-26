@@ -1,6 +1,6 @@
 # Local development
 
-DoDeploy 0.5.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite.
+DoDeploy 0.6.0 is the Rust CLI in `rust/`. Node.js runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite.
 
 ## Prerequisites
 
@@ -43,7 +43,7 @@ A `lefthook.yml` pre-commit hook runs `npx biome ci .` when lefthook hooks are i
 cd rust
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked            # currently 146 tests
+cargo test --locked            # currently 163 tests
 cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only   # if cargo-llvm-cov is installed
 cargo build --release --locked
 cargo deny check advisories bans sources licenses   # if cargo-deny is installed

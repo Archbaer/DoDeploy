@@ -82,10 +82,15 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             continue;
         }
 
-        let image = service.image;
+        let image = service.image.clone();
         if let Some(image_value) = &image
             && let Some((engine, version)) = datastore_engine(image_value)
         {
+            diagnostics.extend(datastore_diagnostics(
+                &service_name,
+                &service,
+                volumes.as_ref(),
+            ));
             let (username, database) = datastore_contract(engine, &service.environment);
             datastores.push(RawDatastore {
                 name: service_name,
@@ -236,7 +241,7 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
                 ComposeVolume::Short(text) => {
                     (Some(text.split(':').next().unwrap_or(text.as_str())), None)
                 }
-                ComposeVolume::Long { kind, source } => (source.as_deref(), kind.as_deref()),
+                ComposeVolume::Long { kind, source, .. } => (source.as_deref(), kind.as_deref()),
             };
             if let Some(source) = source
                 && !source.is_empty()
@@ -286,6 +291,114 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
 
     let ir = build_ir(name, compute, datastores, storage);
     (Some(ir), diagnostics)
+}
+
+fn datastore_diagnostics(
+    name: &str,
+    service: &ComposeService,
+    declared: Option<&IndexSet<String>>,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut report = |message: String| {
+        diagnostics.push(Diagnostic::manual_requirement(
+            DiagnosticStage::Normalize,
+            message,
+        ));
+    };
+    let quoted_name = serde_json::to_string(name).unwrap_or_default();
+
+    for (field, value) in [
+        ("command", service.command.as_ref()),
+        ("entrypoint", service.entrypoint.as_ref()),
+    ] {
+        let present = match value {
+            Some(Argv::String(text)) => !text.trim().is_empty(),
+            Some(Argv::Array(items)) => !items.is_empty(),
+            None => false,
+        };
+        if present {
+            // Commands can contain passwords; report only the field name.
+            report(format!(
+                "datastore {quoted_name}: {field} is not transferred to the managed datastore; configure equivalent database parameters or run initialization manually before starting applications"
+            ));
+        }
+    }
+
+    if service.build.is_some() {
+        report(format!(
+            "datastore {quoted_name}: custom build is not transferred to the managed datastore; reproduce any custom initialization or extensions before starting applications"
+        ));
+    }
+
+    for volume in &service.volumes {
+        let (source, target, kind) = match volume {
+            ComposeVolume::Short(text) => {
+                let mut parts = text.splitn(3, ':');
+                let first = parts.next().unwrap_or("");
+                match parts.next() {
+                    Some(target) => (Some(first), target, None),
+                    None => (None, first, None),
+                }
+            }
+            ComposeVolume::Long {
+                kind,
+                source,
+                target,
+            } => (source.as_deref(), target.as_str(), kind.as_deref()),
+        };
+        let source = source.filter(|source| !source.is_empty());
+        let initialization = target.contains("docker-entrypoint-initdb.d")
+            || target.contains("/docker-entrypoint-initdb");
+        let named = source.is_some_and(|source| {
+            declared.is_some_and(|names| names.contains(source))
+                && !matches!(kind, Some("bind" | "tmpfs"))
+        });
+        let standard_data = [
+            "/var/lib/postgresql",
+            "/var/lib/mysql",
+            "/var/lib/mongodb",
+            "/bitnami/postgresql",
+            "/bitnami/mysql",
+            "/bitnami/mariadb",
+            "/bitnami/mongodb",
+            "/bitnami/redis",
+        ]
+        .iter()
+        .any(|path| target == *path || target.starts_with(&format!("{path}/")))
+            || matches!(target, "/data" | "/data/db");
+
+        if !initialization
+            && (named
+                || (source.is_none()
+                    && kind != Some("bind")
+                    && kind != Some("tmpfs")
+                    && standard_data))
+        {
+            continue;
+        }
+
+        let mount = match source {
+            Some(source) => format!("{source}:{target}"),
+            None => target.to_string(),
+        };
+        let mount = serde_json::to_string(&mount).unwrap_or_default();
+        if initialization {
+            report(format!(
+                "datastore {quoted_name}: initialization mount {mount} is not transferred to the managed datastore; run the initialization scripts or database migrations before starting applications"
+            ));
+        } else {
+            report(format!(
+                "datastore {quoted_name}: mount {mount} is not transferred to the managed datastore; migrate any required data or configuration before starting applications"
+            ));
+        }
+    }
+
+    for field in &service.additional_mounts {
+        report(format!(
+            "datastore {quoted_name}: {field} is not transferred to the managed datastore; reproduce any required configuration before starting applications"
+        ));
+    }
+    diagnostics
 }
 
 pub(super) fn argv_to_vec(argv: Argv, shell_wrap: bool) -> Vec<String> {
@@ -789,7 +902,7 @@ pub(super) fn named_volume_refs(volumes: &[ComposeVolume]) -> Vec<String> {
                     refs.push(source.to_string());
                 }
             }
-            ComposeVolume::Long { kind, source } => {
+            ComposeVolume::Long { kind, source, .. } => {
                 if kind.as_deref() == Some("volume")
                     && let Some(source) = source
                     && !source.is_empty()

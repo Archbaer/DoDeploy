@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (for example v0.5.0). Must match rust/Cargo.toml."
+        description: "Release tag to build (for example v0.6.0). Must match rust/Cargo.toml."
         required: false
         type: string
 
@@ -278,14 +278,12 @@ jobs:
           fi
 
       - uses: actions/setup-node@v7
-        if: ${{ !cancelled() }}
         with:
           node-version: "22"
           registry-url: https://npm.pkg.github.com
           scope: '@archbaer'
 
       - name: Publish npm wrapper to GitHub Packages
-        if: ${{ !cancelled() }}
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -298,7 +296,6 @@ jobs:
           fi
 
       - name: Update Homebrew tap (optional)
-        if: ${{ !cancelled() }}
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
