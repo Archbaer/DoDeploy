@@ -38,10 +38,16 @@ pub(super) fn datastore_network_section(ir: &ProjectIR) -> String {
 }
 
 pub(super) fn datastore_block(ir: &ProjectIR, datastore: &Datastore) -> String {
-    match datastore.engine {
+    let block = match datastore.engine {
         DatastoreEngine::Postgres | DatastoreEngine::Mysql => rds_block(ir, datastore),
         DatastoreEngine::Redis => redis_block(ir, datastore),
         _ => docdb_block(ir, datastore),
+    };
+    let credentials = application_credentials_section(ir, datastore);
+    if credentials.is_empty() {
+        block
+    } else {
+        format!("{block}\n\n{credentials}")
     }
 }
 
@@ -68,9 +74,11 @@ fn rds_block(ir: &ProjectIR, datastore: &Datastore) -> String {
             quote(&database)
         ));
     }
+    let password = admin_password_var(ir, datastore);
     attrs.push_str(&format!(
-        "  password                   = var.db_password\n  backup_retention_period    = {backup_retention}\n  deletion_protection        = {production}\n  multi_az                   = {production}\n  skip_final_snapshot        = false\n  final_snapshot_identifier  = {final_snapshot}\n  db_subnet_group_name       = aws_db_subnet_group.main.name\n  vpc_security_group_ids     = [aws_security_group.service_{label}.id]\n  publicly_accessible        = false"
+        "  password                   = var.{password}\n  storage_encrypted          = true\n  backup_retention_period    = {backup_retention}\n  deletion_protection        = {production}\n  multi_az                   = {production}\n  skip_final_snapshot        = false\n  final_snapshot_identifier  = {final_snapshot}\n  db_subnet_group_name       = aws_db_subnet_group.main.name\n  vpc_security_group_ids     = [aws_security_group.service_{label}.id]\n  publicly_accessible        = false"
     ));
+    attrs.push_str(&credential_preconditions(ir, datastore));
     format!("resource \"aws_db_instance\" \"{label}\" {{\n{attrs}\n}}")
 }
 
@@ -80,18 +88,31 @@ fn redis_block(ir: &ProjectIR, datastore: &Datastore) -> String {
     let clusters = if production { 2 } else { 1 };
     let retention = if production { 7 } else { 0 };
     let raw = scoped_template(ir, &label, 40);
+    let password = admin_password_var(ir, datastore);
+    let preconditions = credential_preconditions(ir, datastore);
     format!(
-        "resource \"aws_elasticache_replication_group\" \"{label}\" {{\n  replication_group_id       = {}\n  description                = \"Managed Redis cache for {raw}\"\n  engine                     = \"redis\"\n  node_type                  = \"cache.t3.micro\"\n  port                       = 6379\n  subnet_group_name          = aws_elasticache_subnet_group.main.name\n  security_group_ids         = [aws_security_group.service_{label}.id]\n  transit_encryption_enabled = true\n  at_rest_encryption_enabled = true\n  auth_token                 = var.redis_password\n  automatic_failover_enabled = {production}\n  multi_az_enabled           = {production}\n  num_cache_clusters         = {clusters}\n  snapshot_retention_limit   = {retention}\n}}",
+        "resource \"aws_elasticache_replication_group\" \"{label}\" {{\n  replication_group_id       = {}\n  description                = \"Managed Redis cache for {raw}\"\n  engine                     = \"redis\"\n  node_type                  = \"cache.t3.micro\"\n  port                       = 6379\n  subnet_group_name          = aws_elasticache_subnet_group.main.name\n  security_group_ids         = [aws_security_group.service_{label}.id]\n  transit_encryption_enabled = true\n  at_rest_encryption_enabled = true\n  auth_token                 = var.{password}\n  automatic_failover_enabled = {production}\n  multi_az_enabled           = {production}\n  num_cache_clusters         = {clusters}\n  snapshot_retention_limit   = {retention}{preconditions}\n}}",
         scoped_name(ir, &label, 40)
     )
 }
 
 fn docdb_block(ir: &ProjectIR, datastore: &Datastore) -> String {
     let label = tf_name(&datastore.name);
-    format!(
-        "resource \"aws_docdb_cluster\" \"{label}\" {{\n  cluster_identifier  = {}\n  engine              = \"docdb\"\n  master_username     = \"dodeploy\"\n  master_password     = var.db_password\n  skip_final_snapshot = true\n  db_subnet_group_name = aws_docdb_subnet_group.main.name\n  vpc_security_group_ids = [aws_security_group.service_{label}.id]\n}}\n\nresource \"aws_docdb_cluster_instance\" \"{label}\" {{\n  cluster_identifier = aws_docdb_cluster.{label}.id\n  instance_class     = \"db.t3.medium\"\n}}",
+    let production = ir.meta.budget == Budget::Production;
+    let retention = if production { 30 } else { 7 };
+    let password = admin_password_var(ir, datastore);
+    let preconditions = credential_preconditions(ir, datastore);
+    let final_snapshot = scoped_template(ir, &label, 63);
+    let mut out = format!(
+        "resource \"aws_docdb_cluster\" \"{label}\" {{\n  cluster_identifier  = {}\n  engine              = \"docdb\"\n  master_username     = \"dodeploy\"\n  master_password     = var.{password}\n  storage_encrypted   = true\n  backup_retention_period = {retention}\n  deletion_protection = {production}\n  skip_final_snapshot = false\n  final_snapshot_identifier = \"{final_snapshot}-final\"\n  db_subnet_group_name = aws_docdb_subnet_group.main.name\n  vpc_security_group_ids = [aws_security_group.service_{label}.id]{preconditions}\n}}\n\nresource \"aws_docdb_cluster_instance\" \"{label}\" {{\n  cluster_identifier = aws_docdb_cluster.{label}.id\n  instance_class     = \"db.t3.medium\"\n}}",
         scoped_name(ir, &label, 63)
-    )
+    );
+    if production {
+        out.push_str(&format!(
+            "\n\nresource \"aws_docdb_cluster_instance\" \"{label}_replica\" {{\n  cluster_identifier = aws_docdb_cluster.{label}.id\n  instance_class     = \"db.t3.medium\"\n  availability_zone  = data.aws_availability_zones.available.names[1]\n}}"
+        ));
+    }
+    out
 }
 
 pub(super) fn storage_block(storage: &StorageNode, ir: &ProjectIR) -> String {

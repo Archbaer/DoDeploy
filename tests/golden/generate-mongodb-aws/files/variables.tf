@@ -35,6 +35,10 @@ variable "db_password" {
   type        = string
   sensitive   = true
   description = "Master password for managed databases — set via TF_VAR_db_password or a secrets backend"
+  validation {
+    condition     = length(var.db_password) >= 8 && length(var.db_password) <= 100 && can(regex("^[ -~]+$", var.db_password)) && !strcontains(var.db_password, "/") && !strcontains(var.db_password, "\"") && !strcontains(var.db_password, "@")
+    error_message = "db_password must contain 8-100 printable ASCII characters and must not contain /, double quotes, or @."
+  }
 }
 
 variable "redis_password" {

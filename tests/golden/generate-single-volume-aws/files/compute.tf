@@ -3,7 +3,7 @@ data "aws_partition" "current" {}
 
 # AmazonECSTaskExecutionRolePolicy grants ECR image pull and CloudWatch Logs permissions.
 resource "aws_iam_role" "ecs_execution" {
-  name = "volume-app-${var.environment}-ecs-execution"
+  name = "${local.dodeploy_project_prefix["41"]}-${var.environment}-ecs-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -20,14 +20,15 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "volume-app-${var.environment}-cluster"
+  name = "${local.dodeploy_project_prefix["238"]}-${var.environment}-cluster"
 }
 resource "aws_cloudwatch_log_group" "app" {
-  name = "/ecs/volume-app-${var.environment}-app"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-app"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 resource "aws_ecs_task_definition" "app" {
-  family                   = "volume-app-${var.environment}-app"
+  family                   = "${local.dodeploy_project_prefix["242"]}-${var.environment}-app"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -50,7 +51,7 @@ resource "aws_ecs_task_definition" "app" {
   ])
 }
 resource "aws_ecs_service" "app" {
-  name            = "volume-app-${var.environment}-app"
+  name            = "${local.dodeploy_project_prefix["242"]}-${var.environment}-app"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.app.arn
   desired_count   = 1

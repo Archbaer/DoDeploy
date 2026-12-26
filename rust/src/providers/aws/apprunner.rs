@@ -38,7 +38,13 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                     !unit.secrets.contains(key)
                         && crate::topology::secret_file_base(key, value).is_none()
                 })
-                .map(|(key, value)| format!("{} = {}", quote(key), quote(value)))
+                .map(|(key, value)| {
+                    format!(
+                        "{} = {}",
+                        quote(key),
+                        translate_env(ir, unit, key, value).hcl()
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let secret_todo = unit
@@ -82,7 +88,13 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                     quote(&command.join(" "))
                 ));
             }
-            out.push_str("\n      }\n    }\n  }\n}");
+            out.push_str("\n      }\n    }\n  }\n");
+            if ir.meta.budget == Budget::Production {
+                out.push_str(
+                    "  auto_scaling_configuration_arn = aws_apprunner_auto_scaling_configuration_version.main.arn\n",
+                );
+            }
+            out.push('}');
             out
         })
         .collect::<Vec<_>>()
@@ -112,6 +124,12 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
 
 "#,
     );
+    if ir.meta.budget == Budget::Production {
+        out.push_str(&format!(
+            "resource \"aws_apprunner_auto_scaling_configuration_version\" \"main\" {{\n  auto_scaling_configuration_name = {}\n  min_size                        = 2\n  max_size                        = 25\n  max_concurrency                 = 100\n}}\n\n",
+            scoped_name(ir, "apprunner", 32)
+        ));
+    }
     out.push_str(&services);
     out
 }

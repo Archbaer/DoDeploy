@@ -89,7 +89,7 @@ resource "aws_route_table_association" "private_b" {
 }
 # Public web routes serve HTTP unless certificate_arn is set; multiple routes keep HTTPS on each unique Compose host port (ALB cannot bind multiple listeners to 443). Review app auth/WAF before production.
 resource "aws_security_group" "alb" {
-  name   = "wordpress-${var.environment}-alb-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-alb-sg"
   vpc_id = aws_vpc.main.id
   dynamic "ingress" {
     for_each = var.certificate_arn != null ? [443, 80] : [8080]
@@ -109,7 +109,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_lb" "main" {
-  name               = "wordpress-${var.environment}-alb"
+  name               = "${local.dodeploy_project_prefix["19"]}-${var.environment}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = [aws_subnet.public_a.id, aws_subnet.public_b.id]
@@ -117,7 +117,7 @@ resource "aws_lb" "main" {
 }
 
 resource "aws_lb_target_group" "wordpress" {
-  name        = "wordpress-${var.environment}-tg-wordpress"
+  name        = "${local.dodeploy_project_prefix["10"]}-${var.environment}-tg-wordpress"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -174,7 +174,7 @@ resource "aws_lb_listener" "http_redirect" {
   }
 }
 resource "aws_security_group" "service_wordpress" {
-  name   = "wordpress-${var.environment}-wordpress-sg"
+  name   = "${local.dodeploy_project_prefix["233"]}-${var.environment}-wordpress-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -191,7 +191,7 @@ resource "aws_security_group" "service_wordpress" {
 }
 
 resource "aws_security_group" "service_db" {
-  name   = "wordpress-${var.environment}-db-sg"
+  name   = "${local.dodeploy_project_prefix["240"]}-${var.environment}-db-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -207,25 +207,30 @@ resource "aws_security_group" "service_db" {
   }
 }
 
-resource "aws_security_group_rule" "ingress_0" {
+resource "aws_security_group_rule" "ingress" {
+  for_each = {
+    "alb|service_wordpress|80"          = { source = aws_security_group.alb.id, destination = aws_security_group.service_wordpress.id, port = 80 }
+    "service_wordpress|service_db|3306" = { source = aws_security_group.service_wordpress.id, destination = aws_security_group.service_db.id, port = 3306 }
+  }
   type                     = "ingress"
-  from_port                = 80
-  to_port                  = 80
+  from_port                = each.value.port
+  to_port                  = each.value.port
   protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_wordpress.id
+  source_security_group_id = each.value.source
+  security_group_id        = each.value.destination
 }
 
-resource "aws_security_group_rule" "ingress_1" {
-  type                     = "ingress"
-  from_port                = 3306
-  to_port                  = 3306
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_wordpress.id
-  security_group_id        = aws_security_group.service_db.id
+moved {
+  from = aws_security_group_rule.ingress_0
+  to   = aws_security_group_rule.ingress["alb|service_wordpress|80"]
+}
+
+moved {
+  from = aws_security_group_rule.ingress_1
+  to   = aws_security_group_rule.ingress["service_wordpress|service_db|3306"]
 }
 resource "aws_service_discovery_private_dns_namespace" "main" {
-  name = "wordpress.local"
+  name = "${local.dodeploy_project}.local"
   vpc  = aws_vpc.main.id
 }
 

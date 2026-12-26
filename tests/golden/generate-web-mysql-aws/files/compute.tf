@@ -3,7 +3,7 @@ data "aws_partition" "current" {}
 
 # AmazonECSTaskExecutionRolePolicy grants ECR image pull and CloudWatch Logs permissions.
 resource "aws_iam_role" "ecs_execution" {
-  name = "web-mysql-${var.environment}-ecs-execution"
+  name = "${local.dodeploy_project_prefix["41"]}-${var.environment}-ecs-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -20,14 +20,15 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "web-mysql-${var.environment}-cluster"
+  name = "${local.dodeploy_project_prefix["238"]}-${var.environment}-cluster"
 }
 resource "aws_cloudwatch_log_group" "web" {
-  name = "/ecs/web-mysql-${var.environment}-web"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["487"]}-${var.environment}-web"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 resource "aws_ecs_task_definition" "web" {
-  family                   = "web-mysql-${var.environment}-web"
+  family                   = "${local.dodeploy_project_prefix["242"]}-${var.environment}-web"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -51,7 +52,7 @@ resource "aws_ecs_task_definition" "web" {
   ])
 }
 resource "aws_ecs_service" "web" {
-  name            = "web-mysql-${var.environment}-web"
+  name            = "${local.dodeploy_project_prefix["242"]}-${var.environment}-web"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.web.arn
   desired_count   = 1
@@ -74,47 +75,3 @@ resource "aws_ecs_service" "web" {
     container_port   = 80
   }
 }
-resource "aws_sns_topic" "alerts" {
-  name = "web-mysql-${var.environment}-alerts"
-}
-
-resource "aws_sns_topic_subscription" "email" {
-  count     = var.alarm_email == "" ? 0 : 1
-  topic_arn = aws_sns_topic.alerts.arn
-  protocol  = "email"
-  endpoint  = var.alarm_email
-}
-
-resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
-  alarm_name          = "web-mysql-${var.environment}-alb-5xx"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "HTTPCode_ELB_5XX_Count"
-  namespace           = "AWS/ApplicationELB"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 10
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "ALB 5xx responses"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  dimensions = {
-    LoadBalancer = aws_lb.main.arn_suffix
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "cpu_db" {
-  alarm_name          = "web-mysql-${var.environment}-db-cpu"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "CPUUtilization"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 80
-  alarm_description   = "RDS CPU utilization above 80%"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  dimensions = {
-    DBInstanceIdentifier = aws_db_instance.db.identifier
-  }
-}
-

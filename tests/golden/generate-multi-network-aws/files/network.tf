@@ -89,7 +89,7 @@ resource "aws_route_table_association" "private_b" {
 }
 # Public web routes serve HTTP unless certificate_arn is set; multiple routes keep HTTPS on each unique Compose host port (ALB cannot bind multiple listeners to 443). Review app auth/WAF before production.
 resource "aws_security_group" "alb" {
-  name   = "app-${var.environment}-alb-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-alb-sg"
   vpc_id = aws_vpc.main.id
   dynamic "ingress" {
     for_each = var.certificate_arn != null ? [443, 80] : [80]
@@ -109,7 +109,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_lb" "main" {
-  name               = "app-${var.environment}-alb"
+  name               = "${local.dodeploy_project_prefix["19"]}-${var.environment}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = [aws_subnet.public_a.id, aws_subnet.public_b.id]
@@ -117,7 +117,7 @@ resource "aws_lb" "main" {
 }
 
 resource "aws_lb_target_group" "frontend" {
-  name        = "app-${var.environment}-tg-frontend"
+  name        = "${local.dodeploy_project_prefix["11"]}-${var.environment}-tg-frontend"
   port        = 80
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -174,7 +174,7 @@ resource "aws_lb_listener" "http_redirect" {
   }
 }
 resource "aws_security_group" "service_frontend" {
-  name   = "app-${var.environment}-frontend-sg"
+  name   = "${local.dodeploy_project_prefix["234"]}-${var.environment}-frontend-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -191,7 +191,7 @@ resource "aws_security_group" "service_frontend" {
 }
 
 resource "aws_security_group" "service_backend" {
-  name   = "app-${var.environment}-backend-sg"
+  name   = "${local.dodeploy_project_prefix["235"]}-${var.environment}-backend-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -207,11 +207,19 @@ resource "aws_security_group" "service_backend" {
   }
 }
 
-resource "aws_security_group_rule" "ingress_0" {
+resource "aws_security_group_rule" "ingress" {
+  for_each = {
+    "alb|service_frontend|80" = { source = aws_security_group.alb.id, destination = aws_security_group.service_frontend.id, port = 80 }
+  }
   type                     = "ingress"
-  from_port                = 80
-  to_port                  = 80
+  from_port                = each.value.port
+  to_port                  = each.value.port
   protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_frontend.id
+  source_security_group_id = each.value.source
+  security_group_id        = each.value.destination
+}
+
+moved {
+  from = aws_security_group_rule.ingress_0
+  to   = aws_security_group_rule.ingress["alb|service_frontend|80"]
 }

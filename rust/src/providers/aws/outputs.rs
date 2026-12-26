@@ -24,8 +24,26 @@ pub(super) fn outputs_tf(ir: &ProjectIR) -> String {
             "output \"apprunner_{label}_url\" {{\n  value = aws_apprunner_service.{label}.service_url\n}}"
         ));
     }
+    for unit in &ir.compute {
+        if needs_ecr(unit) {
+            let label = tf_name(&unit.name);
+            lines.push(format!(
+                "output \"ecr_{label}_repository_url\" {{\n  value = aws_ecr_repository.{label}.repository_url\n}}"
+            ));
+        }
+    }
     for datastore in &ir.datastores {
         let label = tf_name(&datastore.name);
+        if uses_application_credentials(ir, datastore) {
+            lines.push(format!(
+                "output \"db_{label}_application_username\" {{\n  value = {}\n}}",
+                quote(&application_username(ir, datastore))
+            ));
+            lines.push(format!(
+                "output \"db_{label}_application_password\" {{\n  value     = {}\n  sensitive = true\n}}",
+                application_password(datastore)
+            ));
+        }
         if datastore.engine == DatastoreEngine::Postgres
             || datastore.engine == DatastoreEngine::Mysql
         {

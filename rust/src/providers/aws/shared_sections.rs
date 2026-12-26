@@ -20,7 +20,12 @@ pub(super) fn providers_tf(ir: &ProjectIR) -> String {
         out.push_str(
             r#"
   # Partial S3 backend — supply bucket, key, and region via -backend-config or backend.hcl.
-  backend "s3" {}
+  # Enable state locking before initializing:
+  #   Terraform >= 1.10: -backend-config="use_lockfile=true"
+  #   Terraform 1.9:     -backend-config="dynamodb_table=<lock-table>"
+  backend "s3" {
+    encrypt = true
+  }
 "#,
         );
     }
@@ -44,7 +49,7 @@ pub(super) fn variables_tf(ir: &ProjectIR, include_derived: bool) -> String {
 
 variable "environment" {
   type        = string
-  default     = "dev"
+  default     = "__ENVIRONMENT__"
   description = "Deployment environment suffix (1-8 lowercase letters, digits, or hyphens)"
   validation {
     condition     = length(var.environment) >= 1 && length(var.environment) <= 8 && can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.environment))
@@ -66,17 +71,13 @@ variable "vpc_cidr" {
   default = "10.0.0.0/16"
 }
 
-variable "certificate_arn" {
-  type        = string
-  default     = null
-  description = "ACM certificate ARN; when set the ALB serves HTTPS on 443 and redirects HTTP 80, otherwise HTTP listeners use the Compose host ports"
-}
+__CERTIFICATE__
 
 variable "db_password" {
   type        = string
   sensitive   = true
   description = "Master password for managed databases — set via TF_VAR_db_password or a secrets backend"
-}
+__DB_VALIDATION__}
 
 variable "redis_password" {
   type        = string
@@ -88,17 +89,73 @@ variable "redis_password" {
   }
 }
 
-variable "alarm_email" {
-  type        = string
-  default     = ""
-  description = "Optional email address for CloudWatch alarm notifications"
-}
+__ALARM__
 
 "#,
     );
+    let production = ir.meta.budget == Budget::Production;
+    let certificate = if production && !public_routes(ir).is_empty() {
+        r#"variable "certificate_arn" {
+  type        = string
+  nullable    = false
+  description = "Required ACM certificate ARN; production ALB listeners serve HTTPS only"
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[A-Za-z0-9-]+$", var.certificate_arn))
+    error_message = "Production requires certificate_arn to be a valid ACM certificate ARN."
+  }
+}"#
+    } else {
+        r#"variable "certificate_arn" {
+  type        = string
+  default     = null
+  description = "ACM certificate ARN; when set the ALB serves HTTPS on 443 and redirects HTTP 80, otherwise HTTP listeners use the Compose host ports"
+}"#
+    };
+    let first_database = ir
+        .datastores
+        .iter()
+        .find(|datastore| datastore.engine != DatastoreEngine::Redis);
+    let db_validation = first_database
+        .map(|datastore| password_validation("db_password", password_max_len(datastore.engine)))
+        .unwrap_or_default();
+    let alarm = if production && has_monitoring(ir) {
+        r#"variable "alarm_email" {
+  type        = string
+  nullable    = false
+  description = "Required email address for production CloudWatch alarm notifications; confirm the SNS subscription email"
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", var.alarm_email))
+    error_message = "Production requires alarm_email to be a valid email address."
+  }
+}"#
+    } else {
+        r#"variable "alarm_email" {
+  type        = string
+  default     = ""
+  description = "Optional email address for CloudWatch alarm notifications"
+}"#
+    };
+    out = out
+        .replace("__ENVIRONMENT__", if production { "prod" } else { "dev" })
+        .replace("__CERTIFICATE__", certificate)
+        .replace("__DB_VALIDATION__", &db_validation)
+        .replace("__ALARM__", alarm);
+    if production {
+        out.push_str(
+            r#"variable "nat_gateway_per_az" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Create a NAT gateway in each availability zone; set to false to reduce cost with a single shared gateway"
+}
+
+"#,
+        );
+    }
     if !include_derived {
         return out;
     }
+    out.push_str(&additional_password_variables(ir));
     let mut emitted = Vec::new();
     for spec in secret_specs(ir) {
         let Some(var_name) = spec.var_name else {
@@ -164,7 +221,8 @@ resource "aws_subnet" "private_b" {
     .to_string()
 }
 
-pub(super) fn routing_section() -> String {
+pub(super) fn routing_section(ir: &ProjectIR) -> String {
+    let production = ir.meta.budget == Budget::Production;
     let mut out = String::from(
         r#"resource "aws_route_table" "public" {
   vpc_id = aws_vpc.main.id
@@ -196,16 +254,48 @@ resource "aws_route_table" "private" {
 
 "#,
     );
+    if production {
+        out = out.replace(
+            "# NAT gateway incurs hourly and data processing charges, plus cross-AZ transfer for private_b.\n# One gateway minimizes baseline cost; use one per AZ when availability requires it.",
+            "# Production creates one NAT gateway per availability zone by default.\n# Set nat_gateway_per_az = false to use one shared gateway and reduce cost.",
+        );
+        out.push_str(
+            r#"resource "aws_eip" "nat_b" {
+  count  = var.nat_gateway_per_az ? 1 : 0
+  domain = "vpc"
+}
+
+resource "aws_nat_gateway" "secondary" {
+  count         = var.nat_gateway_per_az ? 1 : 0
+  allocation_id = aws_eip.nat_b[0].id
+  subnet_id     = aws_subnet.public_b.id
+  depends_on    = [aws_internet_gateway.main]
+}
+
+resource "aws_route_table" "private_b" {
+  count  = var.nat_gateway_per_az ? 1 : 0
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.secondary[0].id
+  }
+}
+
+"#,
+        );
+    }
     let associations = ["public_a", "public_b", "private_a", "private_b"]
         .iter()
         .map(|subnet| {
             let table = if subnet.starts_with("public") {
-                "public"
+                "aws_route_table.public.id"
+            } else if production && *subnet == "private_b" {
+                "var.nat_gateway_per_az ? aws_route_table.private_b[0].id : aws_route_table.private.id"
             } else {
-                "private"
+                "aws_route_table.private.id"
             };
             format!(
-                "resource \"aws_route_table_association\" \"{subnet}\" {{\n  subnet_id = aws_subnet.{subnet}.id\n  route_table_id = aws_route_table.{table}.id\n}}"
+                "resource \"aws_route_table_association\" \"{subnet}\" {{\n  subnet_id = aws_subnet.{subnet}.id\n  route_table_id = {table}\n}}"
             )
         })
         .collect::<Vec<_>>()
@@ -364,26 +454,109 @@ pub(super) fn sg_section(ir: &ProjectIR) -> String {
             rule.port,
         ));
     }
-    let mut keys = Vec::new();
-    let mut unique_ingress = Vec::new();
-    for rule in ingress {
-        let key = format!("{}|{}|{}", rule.0, rule.1, rule.2);
-        if !keys.contains(&key) {
-            keys.push(key);
-            unique_ingress.push(rule);
+    let previous = unique_rules(ingress.clone());
+
+    for unit in &ir.compute {
+        for (target, port) in referenced_connections(ir, unit) {
+            ingress.push((
+                format!("service_{}", tf_name(&unit.name)),
+                format!("service_{}", tf_name(&target)),
+                port,
+            ));
         }
     }
-    let ingress_blocks = unique_ingress
+
+    // All EC2 services share one instance. Mirror their rules onto its security group.
+    let ec2_groups: Vec<String> = ec2_unit_indices(ir)
+        .into_iter()
+        .map(|index| format!("service_{}", tf_name(&ir.compute[index].name)))
+        .collect();
+    let mut mirrored = Vec::new();
+    for (from, to, port) in &ingress {
+        let source_ec2 = ec2_groups.contains(from);
+        let target_ec2 = ec2_groups.contains(to);
+        if source_ec2 || target_ec2 {
+            mirrored.push((
+                if source_ec2 {
+                    "ec2_box".to_string()
+                } else {
+                    from.clone()
+                },
+                if target_ec2 {
+                    "ec2_box".to_string()
+                } else {
+                    to.clone()
+                },
+                *port,
+            ));
+        }
+    }
+    ingress.extend(mirrored);
+    let unique_ingress = unique_rules(ingress);
+    if unique_ingress.is_empty() {
+        return format!("{groups}\n\n");
+    }
+
+    let key = |(from, to, port): &(String, String, u16)| format!("{from}|{to}|{port}");
+    let width = unique_ingress
         .iter()
-        .enumerate()
-        .map(|(index, (from, to, port))| {
+        .map(|rule| quote(&key(rule)).len())
+        .max()
+        .unwrap_or(0);
+    let entries = unique_ingress
+        .iter()
+        .map(|rule| {
             format!(
-                "resource \"aws_security_group_rule\" \"ingress_{index}\" {{\n  type = \"ingress\"\n  from_port = {port}\n  to_port = {port}\n  protocol = \"tcp\"\n  source_security_group_id = aws_security_group.{from}.id\n  security_group_id = aws_security_group.{to}.id\n}}"
+                "    {:width$} = {{ source = aws_security_group.{}.id, destination = aws_security_group.{}.id, port = {} }}",
+                quote(&key(rule)),
+                rule.0,
+                rule.1,
+                rule.2
             )
         })
         .collect::<Vec<_>>()
-        .join("\n\n");
-    format!("{groups}\n\n{ingress_blocks}")
+        .join("\n");
+    let mut blocks = format!(
+        "resource \"aws_security_group_rule\" \"ingress\" {{\n  for_each = {{\n{entries}\n  }}\n  type                     = \"ingress\"\n  from_port                = each.value.port\n  to_port                  = each.value.port\n  protocol                 = \"tcp\"\n  source_security_group_id = each.value.source\n  security_group_id        = each.value.destination\n}}"
+    );
+    for (index, rule) in previous.iter().enumerate() {
+        blocks.push_str(&format!(
+            "\n\nmoved {{\n  from = aws_security_group_rule.ingress_{index}\n  to   = aws_security_group_rule.ingress[{}]\n}}",
+            quote(&key(rule))
+        ));
+    }
+    format!("{groups}\n\n{blocks}")
+}
+
+fn unique_rules(rules: Vec<(String, String, u16)>) -> Vec<(String, String, u16)> {
+    let mut unique = Vec::new();
+    for rule in rules {
+        if !unique.contains(&rule) {
+            unique.push(rule);
+        }
+    }
+    unique
+}
+
+pub(super) fn ingress_rules(ir: &ProjectIR) -> Vec<(String, String, u16)> {
+    let mut rules = Vec::new();
+    for rule in &ir.network.security_group_rules {
+        rules.push((
+            format!("service_{}", tf_name(&rule.from)),
+            format!("service_{}", tf_name(&rule.to)),
+            rule.port,
+        ));
+    }
+    for unit in &ir.compute {
+        for (target, port) in referenced_connections(ir, unit) {
+            rules.push((
+                format!("service_{}", tf_name(&unit.name)),
+                format!("service_{}", tf_name(&target)),
+                port,
+            ));
+        }
+    }
+    unique_rules(rules)
 }
 
 pub(super) fn discovery_section(ir: &ProjectIR) -> String {
@@ -394,7 +567,7 @@ pub(super) fn discovery_section(ir: &ProjectIR) -> String {
         .compute
         .iter()
         .map(|unit| {
-            let label = tf_name(&unit.name);
+            let label = discovery_service_name(&unit.name);
             format!(
                 "resource \"aws_service_discovery_service\" \"{label}\" {{\n  name         = {}\n  dns_config {{\n    namespace_id = aws_service_discovery_private_dns_namespace.main.id\n    routing_policy = \"MULTIVALUE\"\n    dns_records {{\n      ttl = 10\n      type = \"A\"\n    }}\n  }}\n  health_check_custom_config {{\n    failure_threshold = 1\n  }}\n}}",
                 quote(&label)
@@ -403,7 +576,7 @@ pub(super) fn discovery_section(ir: &ProjectIR) -> String {
         .collect::<Vec<_>>()
         .join("\n\n");
     format!(
-        "resource \"aws_service_discovery_private_dns_namespace\" \"main\" {{\n  name = \"{}.local\"\n  vpc = aws_vpc.main.id\n}}\n\n{services}",
-        tf_name(&ir.meta.name)
+        "resource \"aws_service_discovery_private_dns_namespace\" \"main\" {{\n  name = \"{}\"\n  vpc = aws_vpc.main.id\n}}\n\n{services}",
+        discovery_namespace()
     )
 }

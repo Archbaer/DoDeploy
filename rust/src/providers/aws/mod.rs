@@ -20,7 +20,10 @@ const FARGATE_SIZES: [(i64, i64, i64); 7] = [
 ];
 
 mod apprunner;
+mod connections;
+mod credentials;
 mod datastores;
+mod diagnostics;
 mod ec2;
 mod fargate;
 mod outputs;
@@ -29,7 +32,10 @@ mod shared_sections;
 mod sizing;
 
 use apprunner::*;
+use connections::*;
+use credentials::*;
 use datastores::*;
+use diagnostics::*;
 use ec2::*;
 use fargate::*;
 use outputs::*;
@@ -47,3 +53,6 @@ pub fn render(ir: &ProjectIR) -> RenderResult {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod regression_tests;

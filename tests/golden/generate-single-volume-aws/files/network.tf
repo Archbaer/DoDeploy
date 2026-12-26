@@ -88,7 +88,7 @@ resource "aws_route_table_association" "private_b" {
   route_table_id = aws_route_table.private.id
 }
 resource "aws_security_group" "service_app" {
-  name   = "volume-app-${var.environment}-app-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-app-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -106,7 +106,7 @@ resource "aws_security_group" "service_app" {
 
 
 resource "aws_service_discovery_private_dns_namespace" "main" {
-  name = "volume-app.local"
+  name = "${local.dodeploy_project}.local"
   vpc  = aws_vpc.main.id
 }
 

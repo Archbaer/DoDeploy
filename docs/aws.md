@@ -1,0 +1,93 @@
+# AWS deployment and migration
+
+This page describes AWS-specific behavior. See [providers.md](providers.md) for the mapping of all providers.
+
+## Images
+
+Published images, including Docker Hub images such as `bitnami/nginx:1.27`, are used directly. DoDeploy creates an ECR repository when a service has no image, has a build context, uses the `:local` tag, or uses a localhost registry. An image in an explicit external registry is still used directly when the service also has a build context. Digest pins are preserved, and changing an image reference produces a warning.
+
+Deploy local images in stages:
+
+1. Create the repositories with a targeted apply, for example `terraform apply -target=aws_ecr_repository.api`. Repeat `-target` for each repository.
+2. Read the repository URL with `terraform output ecr_api_repository_url`, then build and push the image.
+3. Complete the database initialization below and run `terraform apply` for the complete configuration.
+
+EC2 instances that use private ECR images receive an instance profile limited to the required repositories. User data logs in to ECR before starting the containers. The EC2 security group receives the network rules needed by the services running on that instance.
+
+## Connections and secrets
+
+For `DATABASE_DSN` and `REDIS_DSN`, DoDeploy selects the datastore named by the original connection URL. If there is no original URL, it uses a matching host variable, then the service's dependencies, then the only compatible datastore. If the connection is external, ambiguous, or incompatible, generation emits a deferred item and a sensitive Terraform variable for the complete connection string. Supply that variable before applying.
+
+`*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. Every URL in an environment value is rewritten. A warning identifies remaining environment values that refer to a Compose service name. These references also create the corresponding security group ingress rules.
+
+Each Fargate file secret (`*_FILE=/run/secrets/...`) is translated into an environment variable and produces a deferred item. Confirm that the application reads the environment variable, or mount the secret file manually. Defining both a file secret and its direct environment variable is a generation error.
+
+Distinct secrets receive distinct Terraform variables. When two service and secret names normalize to the same variable name, the later one receives a numeric suffix and a warning.
+
+ECS services wait for the datastores, secret versions, and network rules they use. Terraform does not run database migrations; initialize schemas and create application users before starting the services.
+
+## Database credentials and validation
+
+RDS master usernames must contain 1–16 ASCII letters, digits, or underscores and start with a letter. PostgreSQL database names allow up to 63 characters and MySQL database names up to 64, with the same character rules. Reserved names are rejected. Invalid values stop generation before files are written.
+
+RDS and DocumentDB passwords must be printable ASCII and cannot contain `/`, `"`, or `@`. Length limits are 8–128 characters for PostgreSQL, 8–41 for MySQL, and 8–100 for DocumentDB.
+
+The first database uses `db_password`, and the first Redis datastore uses `redis_password`. Each additional database uses `<name>_admin_password`, and each additional Redis datastore uses `<name>_redis_password`. Every datastore must have a distinct password.
+
+Fargate applications connect to PostgreSQL and MySQL as `dodeploy_app` (or `dodeploy_app2`, and so on, if the administrator already uses that name). Terraform generates a separate password for each database. To create the user before starting applications:
+
+1. Apply the database resources with targeted `-target` arguments, including `aws_db_instance.<label>` and `random_password.app_<label>`.
+2. Read the credentials from the sensitive outputs `db_<label>_application_username` and `db_<label>_application_password`. Terraform output names containing hyphens can be quoted, for example `terraform output -raw 'db_orders-db_application_password'`.
+3. Connect to the private database from within the VPC as the administrator. Initialize the schema, create the application user with that password, and grant only the required permissions on the application database and its tables and sequences.
+4. Apply the remaining configuration.
+
+Targeted applies are intended for this initial setup. Review a full plan before the final apply.
+
+## Production settings
+
+Generate with `--budget production` to enable the following:
+
+- `environment` defaults to `prod`; other budgets default to `dev`.
+- Public Fargate services require `certificate_arn`, an ACM certificate ARN, and serve HTTPS. Production generation rejects EC2 services that publish ports directly because EC2 does not terminate HTTPS. App Runner provides HTTPS on its default URL.
+- Fargate services run two tasks. Cron services run one task to avoid duplicate scheduled jobs. App Runner keeps at least two instances. Production EC2 produces a deferred item because it runs on a single instance.
+- One NAT gateway is created in each availability zone. Set `nat_gateway_per_az = false` to reduce cost by sharing one gateway.
+- CloudWatch alarms require `alarm_email`. Confirm the SNS subscription email after applying. Alarms are generated only for production.
+- RDS and DocumentDB use 30-day backups and deletion protection. RDS uses Multi-AZ, and DocumentDB adds a replica in the second availability zone.
+- The S3 backend sets `encrypt = true`. Enable locking when initializing:
+  - Terraform 1.10 or later: `terraform init -backend-config="bucket=<bucket>" -backend-config="key=<key>" -backend-config="region=<region>" -backend-config="use_lockfile=true"`
+  - Terraform 1.9: create a DynamoDB table with a string partition key named `LockID`, and pass `-backend-config="dynamodb_table=<lock-table>"` with the other backend settings.
+
+RDS and DocumentDB storage encryption is enabled for every budget, using the AWS managed key. RDS and DocumentDB take final snapshots when deleted. CloudWatch logs are retained for 7 days with `cheapest`, 14 days with `balanced`, and 30 days with `production`.
+
+Resource names and the Cloud Map namespace derive from `var.project_name`, normalized to lowercase letters, digits, and hyphens. Changing `project_name` or `environment` can rename or replace existing resources.
+
+## Upgrading an existing AWS deployment
+
+Back up every database and cache, and back up Terraform state, before upgrading. Generate into a new directory and compare it with the existing configuration. Enable deletion protection on existing production databases. Always review `terraform plan`, and stop if it replaces or destroys a stateful resource unexpectedly.
+
+### From 0.5.0
+
+Version 0.5.0 named databases and caches after the service, for example RDS `identifier = "db"`, and did not necessarily set an initial database name. Current output uses names of the form `<project>-<environment>-<service>`. The RDS master username and initial database name cannot be changed in place. Enabling encryption on an existing unencrypted RDS instance or DocumentDB cluster also requires replacement.
+
+To keep an existing RDS instance temporarily, edit the generated configuration to match the existing resource:
+
+- Set `identifier` and `username` to the existing values.
+- Set `db_name` to the existing database name, or remove `db_name` if the instance has none. Update the generated application connection strings to use the database that actually exists.
+- Preserve the existing subnet group names (`name_prefix` for the RDS subnet group in 0.5.0) and other renamed resources as needed.
+- If the existing instance is unencrypted and must remain in place until a planned migration, temporarily set `storage_encrypted = false`.
+
+For a permanent migration to encrypted storage, take a snapshot, copy it with encryption enabled, and restore the encrypted copy into a new database. Alternatively, create the new infrastructure in a separate state and transfer the data with a database dump or AWS Database Migration Service. Update the application endpoints, verify the data, and remove the old database only after the cutover. If you create the restored database outside Terraform, import it with `terraform import aws_db_instance.<label> <identifier>` and reconcile its configuration with the generated file.
+
+DocumentDB requires the same snapshot-copy process to enable encryption.
+
+Version 0.5.0 created Redis as `aws_elasticache_cluster`. Current output creates `aws_elasticache_replication_group` with TLS, encryption at rest, and an authentication token. These are different resource types, and moving Terraform state does not convert the AWS resource. Create the new replication group separately, restore a compatible snapshot or allow the cache to refill, update clients to use `rediss://` with authentication, and then remove the old cluster. If the new replication group was created outside the current state, import it with `terraform import aws_elasticache_replication_group.<label> <replication-group-id>`. Remove the old cluster from state with `terraform state rm aws_elasticache_cluster.<label>` only after deciding how to delete or retain that cluster.
+
+### From later unreleased configurations
+
+- Production configurations previously defaulted `environment` to `dev`. To preserve existing names, set `environment = "dev"` explicitly. Otherwise, plan a migration to the new `prod` names.
+- Applications previously connected as the database administrator. Create the restricted application users before applying the new connection strings.
+- Multiple datastores previously shared passwords. Keep the existing password for the first database and first Redis datastore, and supply distinct passwords for the others.
+- Security group rules previously used `aws_security_group_rule.ingress_<index>`. They now use `aws_security_group_rule.ingress["<source>|<destination>|<port>"]`. Generated `moved` blocks migrate the previous addresses automatically. Check the plan if you had changed the input or the rules since the previous deployment.
+- Published Docker Hub images with a namespace previously created ECR repositories. Those repositories are no longer generated for such images. If you need to retain a repository and its images, add it back to the configuration or remove it from state with `terraform state rm aws_ecr_repository.<label>` before applying.
+- CloudWatch log retention deletes logs older than the configured period. Export logs you need to keep before applying.
+- Non-production configurations no longer create CloudWatch alarms or SNS alerts.

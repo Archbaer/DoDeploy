@@ -38,6 +38,8 @@ terraform validate
 terraform plan
 ```
 
+AWS production deployments with public Fargate services require `certificate_arn`, and AWS production monitoring requires `alarm_email`. Additional AWS datastores have separate password variables. See [aws.md](aws.md).
+
 `db_password` (and `redis_password` when Redis exists) have no defaults; set them or remove unused variables. AWS/Azure local/build images use rendered ECR/ACR paths (push images manually; comments provide guidance); GCP still uses `${service}_image` variables. Production budget adds a partial remote backend — pass `-backend-config` or switch backend as appropriate.
 
 ## Write, preview, and error behavior

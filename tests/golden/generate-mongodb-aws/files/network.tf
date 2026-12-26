@@ -89,7 +89,7 @@ resource "aws_route_table_association" "private_b" {
 }
 # Public web routes serve HTTP unless certificate_arn is set; multiple routes keep HTTPS on each unique Compose host port (ALB cannot bind multiple listeners to 443). Review app auth/WAF before production.
 resource "aws_security_group" "alb" {
-  name   = "mongo-stack-${var.environment}-alb-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-alb-sg"
   vpc_id = aws_vpc.main.id
   dynamic "ingress" {
     for_each = var.certificate_arn != null ? [443, 80] : [8080]
@@ -109,7 +109,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_lb" "main" {
-  name               = "mongo-stack-${var.environment}-alb"
+  name               = "${local.dodeploy_project_prefix["19"]}-${var.environment}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = [aws_subnet.public_a.id, aws_subnet.public_b.id]
@@ -117,7 +117,7 @@ resource "aws_lb" "main" {
 }
 
 resource "aws_lb_target_group" "api" {
-  name        = "mongo-stack-${var.environment}-tg-api"
+  name        = "${local.dodeploy_project_prefix["16"]}-${var.environment}-tg-api"
   port        = 8080
   protocol    = "HTTP"
   vpc_id      = aws_vpc.main.id
@@ -174,7 +174,7 @@ resource "aws_lb_listener" "http_redirect" {
   }
 }
 resource "aws_security_group" "service_api" {
-  name   = "mongo-stack-${var.environment}-api-sg"
+  name   = "${local.dodeploy_project_prefix["239"]}-${var.environment}-api-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -191,7 +191,7 @@ resource "aws_security_group" "service_api" {
 }
 
 resource "aws_security_group" "service_db" {
-  name   = "mongo-stack-${var.environment}-db-sg"
+  name   = "${local.dodeploy_project_prefix["240"]}-${var.environment}-db-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
@@ -207,25 +207,30 @@ resource "aws_security_group" "service_db" {
   }
 }
 
-resource "aws_security_group_rule" "ingress_0" {
+resource "aws_security_group_rule" "ingress" {
+  for_each = {
+    "alb|service_api|8080"         = { source = aws_security_group.alb.id, destination = aws_security_group.service_api.id, port = 8080 }
+    "service_api|service_db|27017" = { source = aws_security_group.service_api.id, destination = aws_security_group.service_db.id, port = 27017 }
+  }
   type                     = "ingress"
-  from_port                = 8080
-  to_port                  = 8080
+  from_port                = each.value.port
+  to_port                  = each.value.port
   protocol                 = "tcp"
-  source_security_group_id = aws_security_group.alb.id
-  security_group_id        = aws_security_group.service_api.id
+  source_security_group_id = each.value.source
+  security_group_id        = each.value.destination
 }
 
-resource "aws_security_group_rule" "ingress_1" {
-  type                     = "ingress"
-  from_port                = 27017
-  to_port                  = 27017
-  protocol                 = "tcp"
-  source_security_group_id = aws_security_group.service_api.id
-  security_group_id        = aws_security_group.service_db.id
+moved {
+  from = aws_security_group_rule.ingress_0
+  to   = aws_security_group_rule.ingress["alb|service_api|8080"]
+}
+
+moved {
+  from = aws_security_group_rule.ingress_1
+  to   = aws_security_group_rule.ingress["service_api|service_db|27017"]
 }
 resource "aws_service_discovery_private_dns_namespace" "main" {
-  name = "mongo-stack.local"
+  name = "${local.dodeploy_project}.local"
   vpc  = aws_vpc.main.id
 }
 

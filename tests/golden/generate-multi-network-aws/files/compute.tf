@@ -3,7 +3,7 @@ data "aws_partition" "current" {}
 
 # AmazonECSTaskExecutionRolePolicy grants ECR image pull and CloudWatch Logs permissions.
 resource "aws_iam_role" "ecs_execution" {
-  name = "app-${var.environment}-ecs-execution"
+  name = "${local.dodeploy_project_prefix["41"]}-${var.environment}-ecs-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -20,19 +20,21 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
 }
 
 resource "aws_ecs_cluster" "main" {
-  name = "app-${var.environment}-cluster"
+  name = "${local.dodeploy_project_prefix["238"]}-${var.environment}-cluster"
 }
 resource "aws_cloudwatch_log_group" "frontend" {
-  name = "/ecs/app-${var.environment}-frontend"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["482"]}-${var.environment}-frontend"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 
 resource "aws_cloudwatch_log_group" "backend" {
-  name = "/ecs/app-${var.environment}-backend"
-  tags = { Project = var.project_name }
+  name              = "/ecs/${local.dodeploy_project_prefix["483"]}-${var.environment}-backend"
+  retention_in_days = 14
+  tags              = { Project = var.project_name }
 }
 resource "aws_ecs_task_definition" "frontend" {
-  family                   = "app-${var.environment}-frontend"
+  family                   = "${local.dodeploy_project_prefix["237"]}-${var.environment}-frontend"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -57,7 +59,7 @@ resource "aws_ecs_task_definition" "frontend" {
 }
 
 resource "aws_ecs_task_definition" "backend" {
-  family                   = "app-${var.environment}-backend"
+  family                   = "${local.dodeploy_project_prefix["238"]}-${var.environment}-backend"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   execution_role_arn       = aws_iam_role.ecs_execution.arn
@@ -80,7 +82,7 @@ resource "aws_ecs_task_definition" "backend" {
   ])
 }
 resource "aws_ecs_service" "frontend" {
-  name            = "app-${var.environment}-frontend"
+  name            = "${local.dodeploy_project_prefix["237"]}-${var.environment}-frontend"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.frontend.arn
   desired_count   = 1
@@ -105,7 +107,7 @@ resource "aws_ecs_service" "frontend" {
 }
 
 resource "aws_ecs_service" "backend" {
-  name            = "app-${var.environment}-backend"
+  name            = "${local.dodeploy_project_prefix["238"]}-${var.environment}-backend"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.backend.arn
   desired_count   = 1
@@ -123,31 +125,3 @@ resource "aws_ecs_service" "backend" {
   }
 
 }
-resource "aws_sns_topic" "alerts" {
-  name = "app-${var.environment}-alerts"
-}
-
-resource "aws_sns_topic_subscription" "email" {
-  count     = var.alarm_email == "" ? 0 : 1
-  topic_arn = aws_sns_topic.alerts.arn
-  protocol  = "email"
-  endpoint  = var.alarm_email
-}
-
-resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
-  alarm_name          = "app-${var.environment}-alb-5xx"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "HTTPCode_ELB_5XX_Count"
-  namespace           = "AWS/ApplicationELB"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 10
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "ALB 5xx responses"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  dimensions = {
-    LoadBalancer = aws_lb.main.arn_suffix
-  }
-}
-

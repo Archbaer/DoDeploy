@@ -72,8 +72,10 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 {
                     continue;
                 }
-                let entry = escape_template_markers(&format!("{key}={value}"));
-                env_parts.push(format!("-e {}", shell_quote(&entry)));
+                env_parts.push(format!(
+                    "-e {}",
+                    translate_env(ir, unit, key, value).shell(key)
+                ));
             }
             let env = env_parts.join(" ");
             let secret_todo = unit
@@ -91,8 +93,10 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 .join("\n");
             let image = if needs_ecr(unit) {
                 let label = tf_name(&unit.name);
-                let tag = image_tag(unit.image.as_deref());
-                shell_quote(&format!("${{aws_ecr_repository.{label}.repository_url}}:{tag}"))
+                let reference = ecr_image_reference(unit.image.as_deref());
+                shell_quote(&format!(
+                    "${{aws_ecr_repository.{label}.repository_url}}{reference}"
+                ))
             } else {
                 shell_quote(&escape_template_markers(
                     unit.image.as_deref().unwrap_or_default(),
@@ -162,19 +166,134 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
         "resource \"aws_security_group\" \"ec2_box\" {{\n  name   = {}\n  vpc_id = aws_vpc.main.id\n{ingress}\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 80\n    to_port     = 80\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"udp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n}}\n\n",
         scoped_name(ir, "ec2-box", 255)
     ));
+    let registries = ec2_registries(ir);
+    let mut login = String::new();
+    if !registries.repositories.is_empty() {
+        if fargate_unit_indices(ir).is_empty() && apprunner_unit_indices(ir).is_empty() {
+            out.push_str("data \"aws_partition\" \"current\" {}\n\n");
+        }
+        if ec2_unit_indices(ir)
+            .into_iter()
+            .any(|index| needs_ecr(&ir.compute[index]))
+        {
+            out.push_str("data \"aws_caller_identity\" \"ec2_ecr\" {}\n\n");
+        }
+        let resources = registries
+            .repositories
+            .iter()
+            .map(|resource| format!("          {resource}"))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        out.push_str(&format!(
+            r#"resource "aws_iam_role" "ec2_ecr" {{
+  name = {role}
+  assume_role_policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect    = "Allow"
+      Principal = {{ Service = "ec2.amazonaws.com" }}
+      Action    = "sts:AssumeRole"
+    }}]
+  }})
+}}
+
+resource "aws_iam_role_policy" "ec2_ecr" {{
+  name = {policy}
+  role = aws_iam_role.ec2_ecr.name
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [
+      {{
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      }},
+      {{
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer"
+        ]
+        Resource = [
+{resources}
+        ]
+      }}
+    ]
+  }})
+}}
+
+resource "aws_iam_instance_profile" "ec2_ecr" {{
+  name = {profile}
+  role = aws_iam_role.ec2_ecr.name
+}}
+
+"#,
+            role = scoped_name(ir, "ec2-ecr", 64),
+            policy = scoped_name(ir, "ec2-ecr", 128),
+            profile = scoped_name(ir, "ec2-ecr", 128),
+        ));
+
+        login.push_str(
+            "if ! command -v aws >/dev/null 2>&1; then\n  dnf install -y awscli-2 || exit 1\nfi\n",
+        );
+        for (host, region) in &registries.logins {
+            login.push_str(&format!(
+                "ecr_login=0\nfor attempt in 1 2 3 4 5 6; do\n  if aws ecr get-login-password --region {region} | docker login --username AWS --password-stdin {host}; then\n    ecr_login=1\n    break\n  fi\n  sleep 10\ndone\nif [ \"$ecr_login\" -ne 1 ]; then\n  echo 'ECR login failed' >&2\n  exit 1\nfi\n"
+            ));
+        }
+    }
+
+    let mut dependencies: Vec<String> = Vec::new();
+    if !registries.repositories.is_empty() {
+        dependencies.push("aws_iam_role_policy.ec2_ecr".to_string());
+    }
+    let mut needs_rules = false;
+    for index in ec2_unit_indices(ir) {
+        let unit = &ir.compute[index];
+        for (target, _) in referenced_connections(ir, unit) {
+            if let Some(datastore) = ir.datastores.iter().find(|item| item.name == target) {
+                unique_push(&mut dependencies, &datastore_resource(datastore));
+                if matches!(
+                    datastore.engine,
+                    DatastoreEngine::Mongodb | DatastoreEngine::Other
+                ) {
+                    unique_push(
+                        &mut dependencies,
+                        &format!("aws_docdb_cluster_instance.{}", tf_name(&datastore.name)),
+                    );
+                }
+            }
+        }
+        let source = format!("service_{}", tf_name(&unit.name));
+        if ingress_rules(ir).iter().any(|(from, _, _)| from == &source) {
+            needs_rules = true;
+        }
+    }
+    if needs_rules {
+        dependencies.push("aws_security_group_rule.ingress".to_string());
+    }
+
     out.push_str(
-        r#"resource "aws_instance" "box" {
-  ami                         = data.aws_ami.al2023.id
-  instance_type               = "t3.small"
-  subnet_id                   = aws_subnet.public_a.id
-  vpc_security_group_ids      = [aws_security_group.ec2_box.id]
-  associate_public_ip_address = true
-  user_data                   = <<-EOF
+        "resource \"aws_instance\" \"box\" {\n  ami                         = data.aws_ami.al2023.id\n  instance_type               = \"t3.small\"\n  subnet_id                   = aws_subnet.public_a.id\n  vpc_security_group_ids      = [aws_security_group.ec2_box.id]\n  associate_public_ip_address = true\n",
+    );
+    if !registries.repositories.is_empty() {
+        out.push_str("  iam_instance_profile        = aws_iam_instance_profile.ec2_ecr.name\n");
+    }
+    if !dependencies.is_empty() {
+        out.push_str(&format!(
+            "  depends_on                  = [{}]\n",
+            dependencies.join(", ")
+        ));
+    }
+    out.push_str(
+        r#"  user_data                   = <<-EOF
 #!/bin/bash
 dnf install -y docker
 systemctl enable --now docker
 "#,
     );
+    out.push_str(&login);
     out.push_str(&runs);
     out.push_str(
         r#"
@@ -183,4 +302,66 @@ EOF
 }"#,
     );
     out
+}
+
+#[derive(Default)]
+struct Ec2Registries {
+    repositories: Vec<String>,
+    logins: Vec<(String, String)>,
+}
+
+fn ec2_registries(ir: &ProjectIR) -> Ec2Registries {
+    let mut result = Ec2Registries::default();
+    for index in ec2_unit_indices(ir) {
+        let unit = &ir.compute[index];
+        if needs_ecr(unit) {
+            let label = tf_name(&unit.name);
+            unique_push(
+                &mut result.repositories,
+                &format!("aws_ecr_repository.{label}.arn"),
+            );
+            let login = (
+                "\"${data.aws_caller_identity.ec2_ecr.account_id}.dkr.ecr.${var.region}.${data.aws_partition.current.dns_suffix}\"".to_string(),
+                "\"${var.region}\"".to_string(),
+            );
+            if !result.logins.contains(&login) {
+                result.logins.push(login);
+            }
+        } else if let Some(image) = &unit.image
+            && let Some((host, path)) = image.split_once('/')
+        {
+            let parts: Vec<&str> = host.split('.').collect();
+            if parts.len() >= 6
+                && parts[0].len() == 12
+                && parts[0].bytes().all(|ch| ch.is_ascii_digit())
+                && parts[1] == "dkr"
+                && parts[2] == "ecr"
+                && !parts[3].is_empty()
+                && parts[3]
+                    .bytes()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
+                && (parts[4..] == ["amazonaws", "com"] || parts[4..] == ["amazonaws", "com", "cn"])
+            {
+                let repository = path.split('@').next().unwrap_or(path);
+                let repository = repository.split(':').next().unwrap_or(repository);
+                if repository.is_empty()
+                    || !repository.bytes().all(|ch| {
+                        ch.is_ascii_alphanumeric() || matches!(ch, b'/' | b'_' | b'-' | b'.')
+                    })
+                {
+                    continue;
+                }
+                let arn = format!(
+                    "\"arn:${{data.aws_partition.current.partition}}:ecr:{}:{}:repository/{}\"",
+                    parts[3], parts[0], repository
+                );
+                unique_push(&mut result.repositories, &arn);
+                let login = (shell_quote(host), shell_quote(parts[3]));
+                if !result.logins.contains(&login) {
+                    result.logins.push(login);
+                }
+            }
+        }
+    }
+    result
 }

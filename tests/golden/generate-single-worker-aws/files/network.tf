@@ -88,7 +88,7 @@ resource "aws_route_table_association" "private_b" {
   route_table_id = aws_route_table.private.id
 }
 resource "aws_security_group" "service_worker" {
-  name   = "l1-worker-${var.environment}-worker-sg"
+  name   = "${local.dodeploy_project_prefix["236"]}-${var.environment}-worker-sg"
   vpc_id = aws_vpc.main.id
   egress {
     from_port   = 0
