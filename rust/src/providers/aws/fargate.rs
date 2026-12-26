@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::connections as common;
 
 pub(super) struct SecretSpec {
     pub(super) unit_idx: usize,
@@ -128,13 +129,36 @@ fn task_definition_block(ir: &ProjectIR, unit_idx: usize) -> String {
     }
     attributes.push(log_configuration(&label));
     let depends_on = secret_version_depends_on(ir, unit_idx);
+    let ca = needs_database_ca(ir, unit);
+    let mut initializer = String::new();
+    if ca {
+        use crate::providers::connection_options::{CA_DIRECTORY, CA_PATH, CA_VARIABLE};
+        attributes.push(
+            "      dependsOn = [{ containerName = \"dodeploy-ca-init\", condition = \"SUCCESS\" }]"
+                .to_string(),
+        );
+        attributes.push(format!(
+            "      mountPoints = [{{ sourceVolume = \"dodeploy-ca\", containerPath = {}, readOnly = true }}]",
+            quote(CA_DIRECTORY)
+        ));
+        let script = format!("printf '%s\\n' \"$DODEPLOY_CA\" > {CA_PATH} && chmod 644 {CA_PATH}");
+        initializer = format!(
+            ",\n    {{\n      name        = \"dodeploy-ca-init\"\n      image       = {}\n      essential   = false\n      entryPoint  = [\"/bin/sh\", \"-c\"]\n      command     = [{}]\n      environment = [{{ name = \"DODEPLOY_CA\", value = var.{CA_VARIABLE} }}]\n      mountPoints = [{{ sourceVolume = \"dodeploy-ca\", containerPath = {}, readOnly = false }}]\n    }}",
+            unit_image(unit),
+            quote(&script),
+            quote(CA_DIRECTORY)
+        );
+    }
     let mut out = format!(
-        "resource \"aws_ecs_task_definition\" \"{label}\" {{\n  family                   = {}\n  requires_compatibilities = [\"FARGATE\"]\n  network_mode             = \"awsvpc\"\n  execution_role_arn       = aws_iam_role.ecs_execution.arn\n  cpu                      = \"{}\"\n  memory                   = \"{}\"\n  container_definitions    = jsonencode([\n    {{\n{}\n    }}\n  ])\n",
+        "resource \"aws_ecs_task_definition\" \"{label}\" {{\n  family                   = {}\n  requires_compatibilities = [\"FARGATE\"]\n  network_mode             = \"awsvpc\"\n  execution_role_arn       = aws_iam_role.ecs_execution.arn\n  cpu                      = \"{}\"\n  memory                   = \"{}\"\n  container_definitions    = jsonencode([\n    {{\n{}\n    }}{initializer}\n  ])\n",
         scoped_name(ir, &label, 255),
         size.cpu,
         size.memory,
         attributes.join("\n")
     );
+    if ca {
+        out.push_str("  volume {\n    name = \"dodeploy-ca\"\n  }\n");
+    }
     if !depends_on.is_empty() {
         out.push_str(&format!("  depends_on = [{depends_on}]\n"));
     }
@@ -165,7 +189,7 @@ fn port_mappings(unit: &ComputeUnit) -> Option<String> {
 fn container_environment(ir: &ProjectIR, unit: &ComputeUnit) -> String {
     let mut env_lines = Vec::new();
     for (key, value) in &unit.env {
-        if unit.secrets.contains(key) || crate::topology::secret_file_base(key, value).is_some() {
+        if is_aws_secret(ir, unit, key, value) {
             continue;
         }
         let value = translate_env(ir, unit, key, value);
@@ -173,6 +197,13 @@ fn container_environment(ir: &ProjectIR, unit: &ComputeUnit) -> String {
             "        {{ name = {}, value = {} }},",
             quote(key),
             value.hcl()
+        ));
+    }
+    if needs_database_ca(ir, unit) {
+        env_lines.push(format!(
+            "        {{ name = {}, value = var.{} }},",
+            quote(&crate::providers::connection_options::ca_env_name(unit)),
+            crate::providers::connection_options::CA_VARIABLE
         ));
     }
     if env_lines.is_empty() {
@@ -346,7 +377,7 @@ fn secret_entries(ir: &ProjectIR, units: Vec<usize>, runtime: bool) -> Vec<Secre
     for unit_idx in units {
         let unit = &ir.compute[unit_idx];
         let mut emitted: Vec<&str> = Vec::new();
-        for key in unit_secret_keys(unit) {
+        for key in aws_secret_keys(ir, unit) {
             if runtime && !injectable_runtime_secret(unit, key) {
                 continue;
             }
@@ -427,11 +458,63 @@ fn build_secret_spec(ir: &ProjectIR, unit_idx: usize, key: &str) -> SecretSpec {
     let env_name = effective_secret_name(unit, key).to_string();
     let label = secret_resource_label(&unit.name, &env_name);
     if let Some(Ok(resolved)) = resolve_connection(ir, unit, key) {
-        let value_expr = if resolved.datastore.engine == DatastoreEngine::Redis {
-            redis_dsn_expr(ir, resolved.datastore, resolved.redis_index.unwrap_or(0))
+        let options = resolved_options(unit, key, resolved.datastore).unwrap_or_default();
+        let original = if is_file_secret(unit, key) {
+            None
         } else {
-            database_dsn_expr(ir, resolved.datastore)
+            unit.env
+                .get(key)
+                .and_then(|value| common::single_url(value))
         };
+        let mut value_expr = match resolved.datastore.engine {
+            DatastoreEngine::Redis => {
+                redis_dsn_expr(ir, resolved.datastore, resolved.redis_index.unwrap_or(0))
+            }
+            DatastoreEngine::Mongodb | DatastoreEngine::Other => mongo_dsn_expr(
+                ir,
+                resolved.datastore,
+                original.as_ref().and_then(|u| u.database),
+            ),
+            _ => database_dsn_expr(ir, resolved.datastore),
+        };
+        let default_query = if resolved.datastore.engine == DatastoreEngine::Postgres {
+            "?sslmode=require"
+        } else if matches!(
+            resolved.datastore.engine,
+            DatastoreEngine::Mongodb | DatastoreEngine::Other
+        ) {
+            "?tls=true&retryWrites=false"
+        } else {
+            ""
+        };
+        let query = if matches!(
+            resolved.datastore.engine,
+            DatastoreEngine::Mongodb | DatastoreEngine::Other
+        ) && !options.query.is_empty()
+        {
+            merge_mongo_query(&options.query)
+        } else if matches!(
+            resolved.datastore.engine,
+            DatastoreEngine::Mongodb | DatastoreEngine::Other
+        ) {
+            default_query.to_string()
+        } else {
+            options.query
+        };
+        if query != default_query {
+            let suffix = format!("{default_query}\"");
+            if let Some(prefix) = value_expr.strip_suffix(&suffix) {
+                value_expr = format!("{prefix}{}\"", escape_template_literal(&query));
+            }
+        }
+        // Preserve driver-specific schemes such as postgresql+psycopg2.
+        if let Some(url) = original
+            && url.scheme.contains('+')
+            && !url.scheme.eq_ignore_ascii_case("mongodb+srv")
+            && let Some((_, rest)) = value_expr.split_once("://")
+        {
+            value_expr = format!("\"{}://{rest}", escape_template_literal(url.scheme));
+        }
         return SecretSpec {
             unit_idx,
             key: key.to_string(),
@@ -471,6 +554,44 @@ fn database_dsn_expr(ir: &ProjectIR, datastore: &Datastore) -> String {
             "\"mysql://{username}:${{urlencode({password})}}@${{aws_db_instance.{label}.address}}:3306/{database}\""
         )
     }
+}
+
+fn merge_mongo_query(query: &str) -> String {
+    let mut parts: Vec<&str> = query.trim_start_matches('?').split('&').collect();
+    let has = |parts: &[&str], name: &str| {
+        parts.iter().any(|part| {
+            part.split('=')
+                .next()
+                .is_some_and(|key| key.eq_ignore_ascii_case(name))
+        })
+    };
+    if !has(&parts, "tls") {
+        parts.push("tls=true");
+    }
+    if !has(&parts, "retryWrites") {
+        parts.push("retryWrites=false");
+    }
+    format!("?{}", parts.join("&"))
+}
+
+fn mongo_dsn_expr(ir: &ProjectIR, datastore: &Datastore, database: Option<&str>) -> String {
+    let label = tf_name(&datastore.name);
+    let password = admin_password_var(ir, datastore);
+    let database = escape_template_literal(database.unwrap_or(""));
+    format!(
+        "\"mongodb://dodeploy:${{urlencode(var.{password})}}@${{aws_docdb_cluster.{label}.endpoint}}:27017/{database}?tls=true&retryWrites=false\""
+    )
+}
+
+pub(super) fn needs_database_ca(ir: &ProjectIR, unit: &ComputeUnit) -> bool {
+    aws_secret_keys(ir, unit).into_iter().any(|key| {
+        matches!(
+            resolve_connection(ir, unit, key),
+            Some(Ok(resolved))
+                if resolved_options(unit, key, resolved.datastore)
+                    .is_ok_and(|options| options.verifies_certificate)
+        )
+    })
 }
 
 fn redis_dsn_expr(ir: &ProjectIR, datastore: &Datastore, index: u16) -> String {

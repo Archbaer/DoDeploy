@@ -18,7 +18,33 @@ EC2 instances that use private ECR images receive an instance profile limited to
 
 For `DATABASE_DSN` and `REDIS_DSN`, DoDeploy selects the datastore named by the original connection URL. If there is no original URL, it uses a matching host variable, then the service's dependencies, then the only compatible datastore. If the connection is external, ambiguous, or incompatible, generation emits a deferred item and a sensitive Terraform variable for the complete connection string. Supply that variable before applying.
 
-`*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. Every URL in an environment value is rewritten. A warning identifies remaining environment values that refer to a Compose service name. These references also create the corresponding security group ingress rules.
+Every environment variable containing a URL to a managed PostgreSQL, MySQL, Redis, or DocumentDB datastore uses the same connection synthesis, regardless of the variable name. Fargate stores the generated authenticated connection in Secrets Manager. If the value contains multiple URLs or cannot be synthesized, generation emits a deferred item and requests a user-supplied secret. EC2 and App Runner omit these connections and report that manual injection is required.
+
+`*_HOST`, `*_HOSTNAME`, and `PGHOST` values that name a datastore or another service are rewritten to the managed endpoint or Cloud Map name. Matching `*_PORT` variables are adjusted as well. A standalone database or Redis port is paired with the corresponding connection URL first. Ports for external connections retain their original values. If the target is unclear, the original port is retained and generation emits a deferred item. A warning identifies remaining environment values that refer to a Compose service name. These references also create the corresponding security group ingress rules.
+
+### TLS and connection options
+
+Generated AWS and Azure database connections preserve supported connection options, including `sslmode`, `application_name`, and connection timeouts. If an option is unsupported, overrides the connection target, or may contain credentials, generation requests a user-supplied connection secret. A requested TLS mode weaker than `require` is raised to `require`, with a warning.
+
+When a connection requests certificate verification, set the Terraform variable `dodeploy_database_ca_certificate` to the provider's PEM CA bundle. For AWS, download the [Amazon RDS certificate bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html). Fargate runs an initialization container from the application's image to write this bundle to `/run/dodeploy-ca/ca.pem`, and also provides it in `DODEPLOY_DATABASE_CA_CERT`. The initialization container requires `/bin/sh` and permission to write to the mounted directory. For images without a shell, or images running as a non-root user, bake the CA certificate into the image and specify its path with `sslrootcert`, or supply a complete connection string. The initialization container still runs whenever certificate verification is requested; in that case, adapt the generated task definition.
+
+Azure uses a similar initialization container to write the bundle to `/run/dodeploy-ca/ca.pem` and provides the certificate and its path in environment variables. Supply the current root certificates listed in the Azure Database documentation.
+
+### External databases and brokers
+
+When an AWS service refers to an external database, Redis server, or message broker, generation adds egress rules limited to that service and destination port. Set `dodeploy_external_egress_cidrs` to the destination CIDRs, using the `service|host|port` keys named in the deferred items:
+
+```hcl
+dodeploy_external_egress_cidrs = {
+  "payments-api|payments.example.com|15432" = ["203.0.113.10/32"]
+}
+```
+
+The default map is empty, so these connections remain blocked until destination ranges are supplied. TCP port 443 is already allowed for outbound traffic.
+
+### File-based connection secrets
+
+A file-based connection secret is synthesized when its filename is a conventional name such as `database_dsn` or `redis_dsn`, or names the datastore itself, such as `ordersdb` or `ordersdb_dsn`. An explicit database host variable can also identify the target. If the service names an external datastore of the same type, or the filename does not identify the target, supply the complete connection through the generated sensitive variable.
 
 Each Fargate and App Runner file secret (`*_FILE=/run/secrets/...`) is translated into an environment variable and produces a deferred item. Confirm that the application reads the environment variable, or mount the secret file manually. EC2 mounts each valid file secret read-only at its original path and retains the `*_FILE` variable. Invalid or conflicting EC2 paths fall back to environment variables with a deferred item. Defining both a file secret and its direct environment variable is a generation error.
 

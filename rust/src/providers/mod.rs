@@ -2,6 +2,7 @@ use crate::ir::{ProjectIR, Recommendation, RenderResult};
 
 pub mod aws;
 pub mod azure;
+pub(crate) mod connection_options;
 pub(crate) mod connections;
 pub mod gcp;
 mod limitations;

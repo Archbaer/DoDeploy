@@ -5,6 +5,7 @@ pub(super) const LEGACY_ENVIRONMENT_VAR: &str = "azure_legacy_container_apps";
 pub(super) fn reserved_variables(ir: &ProjectIR) -> IndexSet<String> {
     let mut reserved = IndexSet::new();
     reserved.insert(LEGACY_ENVIRONMENT_VAR.to_string());
+    reserved.insert(crate::providers::connection_options::CA_VARIABLE.to_string());
     for d in connections::relational_datastores(ir) {
         reserved.insert(connections::admin_password_var(ir, d));
         if connections::restricted_database_users(ir) {

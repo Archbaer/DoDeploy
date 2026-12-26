@@ -536,6 +536,15 @@ fn variables_tf(ir: &ProjectIR, include_builders: bool) -> String {
     ));
     out.push_str("variable \"vpc_cidr\" {\n  type    = string\n  default = \"10.0.0.0/16\"\n}\n\n");
     out.push_str(&infrastructure::database_variables(ir));
+    if include_builders
+        && ir.compute.iter().any(|unit| {
+            unit.kind != ComputeKind::Stateful && connections::needs_database_ca(ir, unit)
+        })
+    {
+        out.push_str(&crate::providers::connection_options::ca_variable(
+            ProviderId::Azure,
+        ));
+    }
     out.push_str(&builder_vars);
     out.push_str(&secret_vars);
     out
@@ -1259,8 +1268,35 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     let app_name = container_app_name(&label);
     let (image, uses_acr) = image_plan(ir, unit, &label, acr_enabled);
     let bindings = secret_bindings(ir, unit);
-    let env = env_section(ir, unit, &bindings);
+    let mut env = env_section(ir, unit, &bindings);
     let secrets = secret_section(&bindings);
+    let mut ca_volume = String::new();
+    if connections::needs_database_ca(ir, unit) {
+        use crate::providers::connection_options::{CA_DIRECTORY, CA_PATH, CA_VARIABLE};
+        let ca_env = crate::providers::connection_options::ca_env_name(unit);
+        let mut path_env = format!("{ca_env}_FILE");
+        let mut suffix = 2;
+        while unit.env.contains_key(&path_env)
+            || unit.secrets.contains(&path_env)
+            || bindings.iter().any(|binding| binding.env_name == path_env)
+        {
+            path_env = format!("{ca_env}_FILE_{suffix}");
+            suffix += 1;
+        }
+        env.push_str(&format!(
+            "\n      env {{\n        name  = {}\n        value = var.{CA_VARIABLE}\n      }}\n      env {{\n        name  = {}\n        value = {}\n      }}\n      volume_mounts {{\n        name = \"dodeploy-ca\"\n        path = {}\n      }}",
+            quote(&ca_env),
+            quote(&path_env),
+            quote(CA_PATH),
+            quote(CA_DIRECTORY)
+        ));
+        let script = format!("printf '%s\\n' \"$DODEPLOY_CA\" > {CA_PATH} && chmod 644 {CA_PATH}");
+        ca_volume = format!(
+            "\n    init_container {{\n      name    = \"dodeploy-ca-init\"\n      image   = {image}\n      cpu     = 0.25\n      memory  = \"0.5Gi\"\n      command = [\"/bin/sh\", \"-c\", {}]\n      env {{\n        name  = \"DODEPLOY_CA\"\n        value = var.{CA_VARIABLE}\n      }}\n      volume_mounts {{\n        name = \"dodeploy-ca\"\n        path = {}\n      }}\n    }}\n    volume {{\n      name         = \"dodeploy-ca\"\n      storage_type = \"EmptyDir\"\n    }}",
+            quote(&script),
+            quote(CA_DIRECTORY)
+        );
+    }
     let mut access = if uses_acr {
         ACR_ACCESS_BLOCKS.to_string()
     } else {
@@ -1300,7 +1336,7 @@ fn render_container_app(ir: &ProjectIR, unit: &ComputeUnit, acr_enabled: bool) -
     let cpu = size.cpu;
     let memory = size.memory_mb;
     format!(
-        "resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {app_name}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"{access}{secrets}\n\n  template {{{min_replicas}\n    container {{\n      name   = {container_name}\n      image  = {image}\n      cpu    = {cpu}\n      memory = \"{memory}Mi\"{command_args}{env}{probes}\n    }}\n  }}{ingress}\n}}"
+        "resource \"azurerm_container_app\" \"{label}\" {{\n  name                         = {app_name}\n  resource_group_name          = azurerm_resource_group.main.name\n  container_app_environment_id = azurerm_container_app_environment.main.id\n  revision_mode                = \"Single\"{access}{secrets}\n\n  template {{{min_replicas}\n    container {{\n      name   = {container_name}\n      image  = {image}\n      cpu    = {cpu}\n      memory = \"{memory}Mi\"{command_args}{env}{probes}\n    }}{ca_volume}\n  }}{ingress}\n}}"
     )
 }
 

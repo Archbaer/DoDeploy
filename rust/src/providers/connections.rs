@@ -36,7 +36,7 @@ pub(crate) fn url_suffix(raw: &str) -> &str {
     &rest[authority_end..]
 }
 
-fn decode_parameter(value: &str) -> String {
+pub(crate) fn decode_parameter(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -207,4 +207,240 @@ pub(crate) fn allocate_variable(base: &str, used: &mut IndexSet<String>) -> Stri
         suffix += 1;
     }
     candidate
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Family {
+    Relational,
+    Redis,
+    Mongo,
+}
+
+pub(crate) fn engine_family(engine: DatastoreEngine) -> Family {
+    match engine {
+        DatastoreEngine::Postgres | DatastoreEngine::Mysql => Family::Relational,
+        DatastoreEngine::Redis => Family::Redis,
+        DatastoreEngine::Mongodb | DatastoreEngine::Other => Family::Mongo,
+    }
+}
+
+/// Classify a variable prefix such as DB, PAYMENTS_DB, or REDIS.
+pub(crate) fn prefix_family(prefix: &str) -> Option<Family> {
+    let upper = prefix.to_ascii_uppercase();
+    if matches!(upper.as_str(), "PG" | "PGSQL") {
+        return Some(Family::Relational);
+    }
+    for token in upper.split(['_', '-']).rev() {
+        match token {
+            "DB" | "DATABASE" | "POSTGRES" | "POSTGRESQL" | "PG" | "MYSQL" | "MARIADB" | "SQL" => {
+                return Some(Family::Relational);
+            }
+            "REDIS" | "CACHE" | "VALKEY" => return Some(Family::Redis),
+            "MONGO" | "MONGODB" | "DOCUMENTDB" => return Some(Family::Mongo),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Prefix of a connection URL variable, such as ORDERS_DATABASE for ORDERS_DATABASE_URL.
+pub(crate) fn connection_prefix(key: &str) -> Option<&str> {
+    let upper = key.to_ascii_uppercase();
+    if upper == "DSN" {
+        return Some("");
+    }
+    for suffix in ["_CONNECTION_STRING", "_DSN", "_URL", "_URI", "_ENDPOINT"] {
+        if upper.ends_with(suffix) && key.len() > suffix.len() {
+            return Some(&key[..key.len() - suffix.len()]);
+        }
+    }
+    None
+}
+
+pub(crate) fn url_family(scheme: &str) -> Option<Family> {
+    let lower = scheme.to_ascii_lowercase();
+    let base = if lower == "mongodb+srv" {
+        lower.as_str()
+    } else {
+        lower.split('+').next().unwrap_or(&lower)
+    };
+    scheme_engine(base).map(engine_family)
+}
+
+fn normalized_name(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if ch == '-' || ch == '.' {
+                '_'
+            } else {
+                ch.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// Whether the service names an external endpoint of the given datastore family.
+pub(crate) fn names_external_datastore(ir: &ProjectIR, unit: &ComputeUnit, family: Family) -> bool {
+    let managed = |host: &str| {
+        ir.datastores
+            .iter()
+            .any(|d| d.name == host && engine_family(d.engine) == family)
+    };
+    for (key, value) in &unit.env {
+        if is_file_secret(unit, key) {
+            continue;
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        for url in parse_urls(value) {
+            if url_family(url.scheme) == Some(family) && !managed(url.host) {
+                return true;
+            }
+        }
+        let prefix = host_prefix(key).or_else(|| address_prefix(key));
+        if let Some(prefix) = prefix
+            && prefix_family(prefix) == Some(family)
+            && !value.contains("://")
+        {
+            let host = match value.rsplit_once(':') {
+                Some((host, port)) if !host.contains(':') && port.parse::<u16>().is_ok() => host,
+                _ => value,
+            };
+            if !managed(host) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn address_prefix(key: &str) -> Option<&str> {
+    let upper = key.to_ascii_uppercase();
+    for suffix in ["_ADDRESS", "_ADDR", "_SERVER", "_ENDPOINT"] {
+        if upper.ends_with(suffix) && key.len() > suffix.len() {
+            return Some(&key[..key.len() - suffix.len()]);
+        }
+    }
+    None
+}
+
+/// Check whether a file secret identifies the datastore selected for it.
+/// Returns a datastore named directly by the secret filename when there is one.
+pub(crate) fn file_connection_target<'a>(
+    ir: &'a ProjectIR,
+    unit: &ComputeUnit,
+    key: &str,
+    family: Family,
+) -> Result<Option<&'a Datastore>, String> {
+    if !is_file_secret(unit, key) {
+        return Ok(None);
+    }
+    if names_external_datastore(ir, unit, family) {
+        return Err(
+            "the service also names an external or incompatible datastore for this file secret"
+                .to_string(),
+        );
+    }
+    let path = unit.env[key].trim();
+    let rest = path.strip_prefix("/run/secrets/").unwrap_or("");
+    if rest.is_empty() || rest.contains('/') || rest == "." || rest == ".." {
+        return Err("the secret filename does not identify a managed datastore".to_string());
+    }
+    let filename = normalized_name(rest);
+    let base = normalized_name(effective_secret_name(unit, key));
+
+    let mut exact = Vec::new();
+    for datastore in &ir.datastores {
+        if normalized_name(&datastore.name) == filename {
+            exact.push(datastore);
+        }
+    }
+    if exact.is_empty() {
+        for datastore in &ir.datastores {
+            let name = normalized_name(&datastore.name);
+            if ["_dsn", "_url", "_uri", "_connection", "_connection_string"]
+                .iter()
+                .any(|suffix| filename == format!("{name}{suffix}"))
+            {
+                exact.push(datastore);
+            }
+        }
+    }
+    match exact.as_slice() {
+        [datastore] if engine_family(datastore.engine) == family => {
+            return Ok(Some(*datastore));
+        }
+        [_] => {
+            return Err("the secret filename identifies an incompatible datastore".to_string());
+        }
+        [] => {}
+        _ => return Err("the secret filename identifies multiple datastores".to_string()),
+    }
+
+    let generic: &[&str] = match family {
+        Family::Relational => &[
+            "database",
+            "database_dsn",
+            "database_url",
+            "database_uri",
+            "database_connection",
+            "database_connection_string",
+            "db",
+            "db_dsn",
+            "db_url",
+            "db_uri",
+            "db_connection",
+            "db_connection_string",
+            "postgres",
+            "postgres_dsn",
+            "postgres_url",
+            "postgresql",
+            "postgresql_url",
+            "mysql",
+            "mysql_dsn",
+            "mysql_url",
+        ],
+        Family::Redis => &[
+            "redis",
+            "redis_dsn",
+            "redis_url",
+            "redis_uri",
+            "redis_connection",
+            "redis_connection_string",
+            "cache",
+            "cache_dsn",
+            "cache_url",
+        ],
+        Family::Mongo => &["mongodb", "mongodb_url", "mongodb_uri", "mongo_url"],
+    };
+    if filename == base || generic.contains(&filename.as_str()) {
+        return Ok(None);
+    }
+    // An explicit host variable identifies the target without relying on a fallback.
+    let explicit_host = unit.env.iter().any(|(name, value)| {
+        !unit.secrets.contains(name)
+            && host_prefix(name).is_some_and(|prefix| {
+                let prefix = prefix.to_ascii_uppercase();
+                let generic_prefix = match family {
+                    Family::Relational => matches!(
+                        prefix.as_str(),
+                        "DB" | "DATABASE" | "POSTGRES" | "POSTGRESQL" | "PG" | "MYSQL" | "MARIADB"
+                    ),
+                    Family::Redis => matches!(prefix.as_str(), "REDIS" | "CACHE"),
+                    Family::Mongo => matches!(prefix.as_str(), "MONGO" | "MONGODB"),
+                };
+                generic_prefix
+                    && ir
+                        .datastores
+                        .iter()
+                        .any(|d| d.name == value.trim() && engine_family(d.engine) == family)
+            })
+    });
+    if explicit_host && !filename.starts_with("external") {
+        return Ok(None);
+    }
+    Err("the secret filename does not identify a managed datastore".to_string())
 }

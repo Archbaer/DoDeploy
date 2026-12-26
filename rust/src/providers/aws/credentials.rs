@@ -47,7 +47,7 @@ pub(super) fn uses_application_credentials(ir: &ProjectIR, datastore: &Datastore
     units.extend(apprunner_unit_indices(ir));
     units.into_iter().any(|index| {
         let unit = &ir.compute[index];
-        unit_secret_keys(unit).into_iter().any(|key| {
+        aws_secret_keys(ir, unit).into_iter().any(|key| {
             (fargate.contains(&index) || injectable_runtime_secret(unit, key))
                 && matches!(
                     resolve_connection(ir, unit, key),
@@ -68,6 +68,8 @@ pub(super) fn fixed_variables() -> &'static [&'static str] {
         "redis_password",
         "alarm_email",
         "nat_gateway_per_az",
+        "dodeploy_database_ca_certificate",
+        "dodeploy_external_egress_cidrs",
     ]
 }
 

@@ -549,6 +549,8 @@ pub(super) fn secret_var_name(service: &str, key: &str) -> String {
             | "redis_password"
             | "alarm_email"
             | "nat_gateway_per_az"
+            | "dodeploy_database_ca_certificate"
+            | "dodeploy_external_egress_cidrs"
     ) {
         out.push_str("_secret");
     }

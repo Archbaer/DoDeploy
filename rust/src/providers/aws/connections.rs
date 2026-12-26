@@ -10,6 +10,7 @@ pub(super) use common::{
 pub(super) enum ConnectionKind {
     Relational,
     Redis,
+    Mongo,
 }
 
 pub(super) fn connection_kind(env_name: &str) -> Option<ConnectionKind> {
@@ -29,6 +30,7 @@ impl ConnectionKind {
                 matches!(engine, DatastoreEngine::Postgres | DatastoreEngine::Mysql)
             }
             Self::Redis => engine == DatastoreEngine::Redis,
+            Self::Mongo => matches!(engine, DatastoreEngine::Mongodb | DatastoreEngine::Other),
         }
     }
 
@@ -45,6 +47,7 @@ impl ConnectionKind {
                 "SQL",
             ],
             Self::Redis => &["REDIS", "CACHE"],
+            Self::Mongo => &["MONGO", "MONGODB"],
         }
     }
 }
@@ -98,13 +101,93 @@ pub(super) struct ResolvedConnection<'a> {
     pub(super) redis_index: Option<u16>,
 }
 
+/// Managed datastore referenced by any URL in an environment value.
+fn managed_url_target<'a>(ir: &'a ProjectIR, url: &ParsedUrl<'_>) -> Option<&'a Datastore> {
+    ir.datastores
+        .iter()
+        .find(|datastore| datastore.name == url.host)
+}
+
+/// Whether a value contains a datastore URL that points to a managed datastore.
+pub(super) fn has_managed_datastore_url(ir: &ProjectIR, value: &str) -> bool {
+    parse_urls(value).iter().any(|url| {
+        common::url_family(url.scheme).is_some() && managed_url_target(ir, url).is_some()
+    })
+}
+
+/// Secret keys rendered for an AWS service, including datastore URLs that were
+/// originally supplied without credentials.
+pub(super) fn aws_secret_keys<'a>(ir: &ProjectIR, unit: &'a ComputeUnit) -> Vec<&'a str> {
+    let mut keys = unit_secret_keys(unit);
+    for (key, value) in &unit.env {
+        if !keys.contains(&key.as_str())
+            && !is_file_secret(unit, key)
+            && has_managed_datastore_url(ir, value)
+        {
+            keys.push(key.as_str());
+        }
+    }
+    keys
+}
+
+pub(super) fn is_aws_secret(ir: &ProjectIR, unit: &ComputeUnit, key: &str, value: &str) -> bool {
+    unit.secrets.contains(&key.to_string())
+        || crate::topology::secret_file_base(key, value).is_some()
+        || has_managed_datastore_url(ir, value)
+}
+
 pub(super) fn resolve_connection<'a>(
     ir: &'a ProjectIR,
     unit: &'a ComputeUnit,
     key: &str,
 ) -> Option<Result<ResolvedConnection<'a>, String>> {
+    let resolved = resolve_target(ir, unit, key)?;
+    Some(resolved.and_then(|connection| {
+        resolved_options(unit, key, connection.datastore)?;
+        Ok(connection)
+    }))
+}
+
+pub(super) fn resolved_options(
+    unit: &ComputeUnit,
+    key: &str,
+    datastore: &Datastore,
+) -> Result<crate::providers::connection_options::Options, String> {
+    let original = if is_file_secret(unit, key) {
+        None
+    } else {
+        unit.env.get(key).map(String::as_str)
+    };
+    crate::providers::connection_options::connection_options(datastore.engine, original)
+}
+
+fn resolve_target<'a>(
+    ir: &'a ProjectIR,
+    unit: &'a ComputeUnit,
+    key: &str,
+) -> Option<Result<ResolvedConnection<'a>, String>> {
     let name = effective_secret_name(unit, key);
-    let kind = connection_kind(name)?;
+    let named_kind = connection_kind(name);
+    let kind = match named_kind {
+        Some(kind) => Some(kind),
+        None => {
+            let value = unit.env.get(key)?;
+            if is_file_secret(unit, key) || !has_managed_datastore_url(ir, value) {
+                return None;
+            }
+            let Some(url) = common::single_url(value) else {
+                return Some(Err(
+                    "the original connection value is not a single connection URL".to_string(),
+                ));
+            };
+            match common::url_family(url.scheme) {
+                Some(common::Family::Relational) => Some(ConnectionKind::Relational),
+                Some(common::Family::Redis) => Some(ConnectionKind::Redis),
+                Some(common::Family::Mongo) => Some(ConnectionKind::Mongo),
+                None => None,
+            }
+        }
+    }?;
     let value = unit
         .env
         .get(key)
@@ -164,7 +247,9 @@ pub(super) fn resolve_connection<'a>(
                     }
                 }
             }
-        } else if let Some(database) = url.database {
+        } else if kind != ConnectionKind::Mongo
+            && let Some(database) = url.database
+        {
             let identity = database_identity(ir, datastore);
             let expected = identity.database.as_deref().unwrap_or(
                 if datastore.engine == DatastoreEngine::Postgres {
@@ -185,6 +270,20 @@ pub(super) fn resolve_connection<'a>(
             redis_index,
         }));
     }
+
+    let file_target = match common::file_connection_target(
+        ir,
+        unit,
+        key,
+        match kind {
+            ConnectionKind::Relational => common::Family::Relational,
+            ConnectionKind::Redis => common::Family::Redis,
+            ConnectionKind::Mongo => common::Family::Mongo,
+        },
+    ) {
+        Ok(target) => target,
+        Err(reason) => return Some(Err(reason)),
+    };
 
     let candidates: Vec<&Datastore> = ir
         .datastores
@@ -212,6 +311,12 @@ pub(super) fn resolve_connection<'a>(
                 "the service defines multiple host variables for this connection".to_string(),
             ));
         }
+        if file_target.is_some_and(|datastore| datastore.name != hints[0]) {
+            return Some(Err(
+                "the secret filename and the service host variable identify different datastores"
+                    .to_string(),
+            ));
+        }
         return Some(
             candidates
                 .iter()
@@ -225,6 +330,13 @@ pub(super) fn resolve_connection<'a>(
                         .to_string()
                 }),
         );
+    }
+
+    if let Some(datastore) = file_target {
+        return Some(Ok(ResolvedConnection {
+            datastore,
+            redis_index: None,
+        }));
     }
 
     let dependencies = common::dependent_datastores(ir, unit, |d| kind.accepts(d.engine));
@@ -360,7 +472,197 @@ fn paired_host<'a>(unit: &'a ComputeUnit, prefix: &str) -> Option<&'a str> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortTarget<'a> {
+    Managed(&'a str),
+    External,
+    Ambiguous,
+}
+
+fn engine_matches_prefix(prefix: &str, engine: DatastoreEngine) -> bool {
+    match prefix {
+        "POSTGRES" | "POSTGRESQL" | "PG" => engine == DatastoreEngine::Postgres,
+        "MYSQL" | "MARIADB" => engine == DatastoreEngine::Mysql,
+        _ => true,
+    }
+}
+
+/// Find the connection URLs corresponding to a port variable without a paired host.
+fn port_url_target<'a>(
+    ir: &'a ProjectIR,
+    unit: &'a ComputeUnit,
+    prefix: &str,
+    kind: ConnectionKind,
+) -> Option<PortTarget<'a>> {
+    let family = match kind {
+        ConnectionKind::Relational => common::Family::Relational,
+        ConnectionKind::Redis => common::Family::Redis,
+        ConnectionKind::Mongo => common::Family::Mongo,
+    };
+    let mut exact = Vec::new();
+    let mut generic = Vec::new();
+    let mut other = Vec::new();
+
+    for (key, value) in &unit.env {
+        let base = effective_secret_name(unit, key);
+        let Some(url_prefix) = common::connection_prefix(base) else {
+            continue;
+        };
+        let upper = url_prefix.to_ascii_uppercase();
+        let is_exact = upper == prefix;
+        let is_generic = kind.hint_prefixes().contains(&upper.as_str());
+        let file = is_file_secret(unit, key);
+
+        let target = if file || (value.trim().is_empty() && unit.secrets.contains(key)) {
+            if common::prefix_family(&upper) != Some(family) {
+                continue;
+            }
+            match resolve_target(ir, unit, key) {
+                Some(Ok(resolved)) => PortTarget::Managed(resolved.datastore.name.as_str()),
+                _ => {
+                    if is_exact || is_generic {
+                        PortTarget::Ambiguous
+                    } else {
+                        continue;
+                    }
+                }
+            }
+        } else {
+            let urls = parse_urls(value);
+            let matching: Vec<_> = urls
+                .iter()
+                .filter(|url| common::url_family(url.scheme) == Some(family))
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            if urls.len() != 1 {
+                if is_exact || is_generic {
+                    PortTarget::Ambiguous
+                } else {
+                    continue;
+                }
+            } else {
+                let url = matching[0];
+                let engine = common::scheme_engine(
+                    url.scheme
+                        .to_ascii_lowercase()
+                        .split('+')
+                        .next()
+                        .unwrap_or(""),
+                );
+                if engine.is_some_and(|engine| !engine_matches_prefix(prefix, engine)) {
+                    continue;
+                }
+                match ir.datastores.iter().find(|d| d.name == url.host) {
+                    Some(datastore) if scheme_matches(url.scheme, datastore.engine) => {
+                        if common::overrides_connection_target(value) {
+                            PortTarget::Ambiguous
+                        } else {
+                            PortTarget::Managed(datastore.name.as_str())
+                        }
+                    }
+                    Some(_) => PortTarget::Ambiguous,
+                    None => PortTarget::External,
+                }
+            }
+        };
+
+        if is_exact {
+            exact.push(target);
+        } else if is_generic {
+            generic.push(target);
+        } else {
+            other.push(target);
+        }
+    }
+
+    let selected = if !exact.is_empty() {
+        exact
+    } else if !generic.is_empty() {
+        generic
+    } else if !other.is_empty() {
+        // A differently prefixed connection may describe this port. Use it only
+        // when every such connection identifies the same external or managed target.
+        other
+    } else {
+        return None;
+    };
+
+    let first = selected[0];
+    if selected.iter().all(|target| *target == first) {
+        Some(first)
+    } else {
+        Some(PortTarget::Ambiguous)
+    }
+}
+
+fn port_family(prefix: &str) -> Option<ConnectionKind> {
+    if ConnectionKind::Relational.hint_prefixes().contains(&prefix) {
+        Some(ConnectionKind::Relational)
+    } else if ConnectionKind::Redis.hint_prefixes().contains(&prefix) {
+        Some(ConnectionKind::Redis)
+    } else {
+        None
+    }
+}
+
 fn standalone_port_target<'a>(
+    ir: &'a ProjectIR,
+    unit: &'a ComputeUnit,
+    prefix: &str,
+) -> Option<&'a Datastore> {
+    if let Some(kind) = port_family(prefix)
+        && let Some(target) = port_url_target(ir, unit, prefix, kind)
+    {
+        return match target {
+            PortTarget::Managed(name) => ir.datastores.iter().find(|d| {
+                d.name == name && kind.accepts(d.engine) && engine_matches_prefix(prefix, d.engine)
+            }),
+            PortTarget::External | PortTarget::Ambiguous => None,
+        };
+    }
+    inferred_standalone_port_target(ir, unit, prefix)
+}
+
+pub(super) fn standalone_port_warnings(ir: &ProjectIR) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for unit in &ir.compute {
+        for key in unit.env.keys() {
+            if unit.secrets.contains(key) || is_file_secret(unit, key) {
+                continue;
+            }
+            let Some(prefix) = port_prefix(key) else {
+                continue;
+            };
+            if prefix.is_empty() || paired_host(unit, &prefix).is_some() {
+                continue;
+            }
+            let Some(kind) = port_family(&prefix) else {
+                continue;
+            };
+            let ambiguous = match port_url_target(ir, unit, &prefix, kind) {
+                Some(PortTarget::Ambiguous) => true,
+                Some(PortTarget::Managed(_)) => standalone_port_target(ir, unit, &prefix).is_none(),
+                Some(PortTarget::External) => false,
+                None => {
+                    standalone_port_target(ir, unit, &prefix).is_none()
+                        && ir.datastores.iter().any(|d| kind.accepts(d.engine))
+                }
+            };
+            if ambiguous {
+                warnings.push(format!(
+                    "{}: {} retains its original port because the corresponding datastore is unclear; set a matching host variable or configure the intended port",
+                    quote(&unit.name),
+                    quote(key)
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+fn inferred_standalone_port_target<'a>(
     ir: &'a ProjectIR,
     unit: &'a ComputeUnit,
     prefix: &str,
@@ -585,7 +887,7 @@ pub(super) fn referenced_connections(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<
             }
         }
     }
-    for key in unit_secret_keys(unit) {
+    for key in aws_secret_keys(ir, unit) {
         if let Some(Ok(resolved)) = resolve_connection(ir, unit, key) {
             add_target(&resolved.datastore.name, None);
         }
@@ -597,7 +899,7 @@ pub(super) fn remaining_reference_warnings(ir: &ProjectIR) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     for unit in &ir.compute {
         for (key, value) in &unit.env {
-            if unit.secrets.contains(key) || is_file_secret(unit, key) {
+            if is_aws_secret(ir, unit, key, value) {
                 continue;
             }
             let translated = translate_env(ir, unit, key, value);

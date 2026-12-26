@@ -155,6 +155,15 @@ __ALARM__
     if !include_derived {
         return out;
     }
+    if fargate_unit_indices(ir)
+        .into_iter()
+        .any(|index| needs_database_ca(ir, &ir.compute[index]))
+    {
+        out.push_str(&crate::providers::connection_options::ca_variable(
+            ProviderId::Aws,
+        ));
+    }
+    out.push_str(&egress_variable(ir));
     out.push_str(&additional_password_variables(ir));
     let mut emitted = Vec::new();
     for spec in secret_specs(ir) {
@@ -431,8 +440,9 @@ pub(super) fn sg_section(ir: &ProjectIR) -> String {
         .map(|name| {
             let label = tf_name(name);
             format!(
-                "resource \"aws_security_group\" \"service_{label}\" {{\n  name = {}\n  vpc_id = aws_vpc.main.id\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n}}",
-                scoped_name(ir, &format!("{label}-sg"), 255)
+                "resource \"aws_security_group\" \"service_{label}\" {{\n  name = {}\n  vpc_id = aws_vpc.main.id\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}{}\n}}",
+                scoped_name(ir, &format!("{label}-sg"), 255),
+                egress_blocks(ir, &format!("service_{label}"))
             )
         })
         .collect::<Vec<_>>()

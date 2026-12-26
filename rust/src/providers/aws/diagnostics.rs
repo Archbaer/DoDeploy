@@ -51,7 +51,7 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
             Some(ComputeTarget::Ec2 | ComputeTarget::Apprunner)
         );
         if (is_fargate_target(unit) && unit.kind != ComputeKind::Stateful) || runtime {
-            for key in unit_secret_keys(unit) {
+            for key in aws_secret_keys(ir, unit) {
                 if runtime && !injectable_runtime_secret(unit, key) {
                     notes.defer_compute(format!(
                         "{}: secret {} has an unsupported environment variable name and requires manual injection; rename the variable to inject it automatically",
@@ -82,12 +82,56 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
                         quote(name)
                     ));
                 }
-                if let Some(Err(reason)) = resolve_connection(ir, unit, key) {
+                match resolve_connection(ir, unit, key) {
+                    Some(Err(reason)) => {
+                        notes.defer_compute(format!(
+                            "{}: {} requires a user-supplied connection secret because {}; supply the corresponding Terraform variable with the complete connection string",
+                            quote(&unit.name),
+                            quote(name),
+                            reason
+                        ));
+                    }
+                    Some(Ok(resolved)) => {
+                        if let Ok(options) = resolved_options(unit, key, resolved.datastore) {
+                            if options.upgraded_tls {
+                                notes.warn(format!(
+                                    "{}: {} requested a weaker TLS mode; the generated connection requires TLS",
+                                    quote(&unit.name),
+                                    quote(name)
+                                ));
+                            }
+                            if options.custom_ca_path && options.verifies_certificate {
+                                notes.defer_compute(format!(
+                                    "{}: {} uses a custom CA certificate path; place the provider CA certificate from {} at that path in the container",
+                                    quote(&unit.name),
+                                    quote(name),
+                                    quote(&crate::providers::connection_options::ca_env_name(unit))
+                                ));
+                            } else if options.verifies_certificate
+                                && resolved.datastore.engine != DatastoreEngine::Postgres
+                            {
+                                notes.defer_compute(format!(
+                                    "{}: {} verifies the database certificate; configure the client to use the CA certificate at {}",
+                                    quote(&unit.name),
+                                    quote(name),
+                                    crate::providers::connection_options::CA_PATH
+                                ));
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        } else {
+            for (key, value) in &unit.env {
+                if !unit.secrets.contains(key)
+                    && !is_file_secret(unit, key)
+                    && has_managed_datastore_url(ir, value)
+                {
                     notes.defer_compute(format!(
-                        "{}: {} requires a user-supplied connection secret because {}; supply the corresponding Terraform variable with the complete connection string",
+                        "{}: datastore connection {} is omitted; provision an authenticated connection manually on this runtime",
                         quote(&unit.name),
-                        quote(name),
-                        reason
+                        quote(key)
                     ));
                 }
             }
@@ -132,6 +176,16 @@ pub(super) fn collect_notes(ir: &ProjectIR) -> AwsNotes {
         }
     }
 
+    for message in egress_diagnostics(ir) {
+        notes.network.push(format!(
+            "# TODO(dodeploy): {}",
+            message.replace(['\n', '\r'], " ")
+        ));
+        notes.warn(message);
+    }
+    for warning in standalone_port_warnings(ir) {
+        notes.defer_compute(warning);
+    }
     notes.diagnostics.extend(remaining_reference_warnings(ir));
 
     if production {

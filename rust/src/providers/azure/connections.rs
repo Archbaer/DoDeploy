@@ -179,6 +179,15 @@ pub(super) fn resolve<'a>(
         return from_url(ir, value, kind);
     }
 
+    let file_target = common::file_connection_target(
+        ir,
+        unit,
+        key,
+        match kind {
+            ConnectionKind::Database => common::Family::Relational,
+            ConnectionKind::Redis => common::Family::Redis,
+        },
+    )?;
     let mut hosts = Vec::new();
     for (name, value) in &unit.env {
         if host_keys(kind)
@@ -189,7 +198,20 @@ pub(super) fn resolve<'a>(
         }
     }
     if !hosts.is_empty() {
-        return unique_target(hosts, kind);
+        let resolved = unique_target(hosts, kind)?;
+        if file_target.is_some_and(|d| d.name != resolved.datastore.name) {
+            return Err(
+                "the secret filename and the service host variable identify different datastores"
+                    .to_string(),
+            );
+        }
+        return Ok(resolved);
+    }
+    if let Some(datastore) = file_target {
+        return Ok(ResolvedConnection {
+            datastore,
+            redis_index: None,
+        });
     }
 
     let dependencies = common::dependent_datastores(ir, unit, |d| kind.accepts(d.engine));
@@ -340,15 +362,55 @@ pub(super) fn synthesize(
 ) -> (String, Option<String>) {
     if let Some(kind) = connection_kind(base)
         && let Ok(resolved) = resolve(ir, unit, key, kind)
+        && let Ok(options) = resolved_options(unit, key, resolved.datastore)
     {
-        let value = match kind {
+        let mut value = match kind {
             ConnectionKind::Database => database_dsn(ir, resolved.datastore),
             ConnectionKind::Redis => redis_dsn(resolved.datastore, resolved.redis_index.as_deref()),
         };
+        let default_query = if resolved.datastore.engine == DatastoreEngine::Postgres {
+            "?sslmode=require"
+        } else {
+            ""
+        };
+        if options.query != default_query
+            && let Some(prefix) = value.strip_suffix(&format!("{default_query}\""))
+        {
+            let quoted = quote(&options.query);
+            value = format!("{prefix}{}\"", &quoted[1..quoted.len() - 1]);
+        }
         return (value, None);
     }
     let variable = unique_var_name(&secret_var_base(&unit.name, base), used_vars);
     (format!("var.{variable}"), Some(variable))
+}
+
+pub(super) fn resolved_options(
+    unit: &ComputeUnit,
+    key: &str,
+    datastore: &Datastore,
+) -> Result<crate::providers::connection_options::Options, String> {
+    let original = if common::is_file_secret(unit, key) {
+        None
+    } else {
+        unit.env.get(key).map(String::as_str)
+    };
+    crate::providers::connection_options::connection_options(datastore.engine, original)
+}
+
+pub(super) fn needs_database_ca(ir: &ProjectIR, unit: &ComputeUnit) -> bool {
+    unit.env.keys().any(|key| {
+        let base = common::effective_secret_name(unit, key);
+        let synthesized = common::is_file_secret(unit, key)
+            || (unit.secrets.contains(key) && direct_connection(ir, unit, key));
+        synthesized
+            && connection_kind(base).is_some_and(|kind| {
+                resolve(ir, unit, key, kind).is_ok_and(|resolved| {
+                    resolved_options(unit, key, resolved.datastore)
+                        .is_ok_and(|options| options.verifies_certificate)
+                })
+            })
+    })
 }
 
 pub(super) fn service_host_parts(target: &ComputeUnit) -> Vec<TemplatePart> {
@@ -595,7 +657,34 @@ pub(super) fn connection_issues(ir: &ProjectIR) -> Vec<Pending> {
             };
             if synthesize
                 && let Some(kind) = connection_kind(base)
-                && let Err(reason) = resolve(ir, unit, key, kind)
+                && let Err(reason) = resolve(ir, unit, key, kind).and_then(|resolved| {
+                    let options = resolved_options(unit, key, resolved.datastore)?;
+                    if options.upgraded_tls {
+                        pending(
+                            &mut items,
+                            "compute.tf",
+                            format!(
+                                "service {service} env {}: requested a weaker TLS mode; the generated connection requires TLS",
+                                quote(key)
+                            ),
+                        );
+                    }
+                    if options.verifies_certificate
+                        && (options.custom_ca_path
+                            || resolved.datastore.engine != DatastoreEngine::Postgres)
+                    {
+                        pending(
+                            &mut items,
+                            "compute.tf",
+                            format!(
+                                "service {service} env {}: configure the database client to use the mounted CA certificate at {}",
+                                quote(key),
+                                crate::providers::connection_options::CA_PATH
+                            ),
+                        );
+                    }
+                    Ok(())
+                })
             {
                 pending(
                     &mut items,

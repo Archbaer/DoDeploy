@@ -37,8 +37,7 @@ pub(super) fn apprunner_section(ir: &ProjectIR) -> String {
                 .env
                 .iter()
                 .filter(|(key, value)| {
-                    !unit.secrets.contains(key)
-                        && crate::topology::secret_file_base(key, value).is_none()
+                    !is_aws_secret(ir, unit, key, value)
                 })
                 .map(|(key, value)| {
                     format!(

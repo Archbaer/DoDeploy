@@ -68,9 +68,7 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
                 .join(" ");
             let mut env_parts = Vec::new();
             for (key, value) in &unit.env {
-                if unit.secrets.contains(key)
-                    || crate::topology::secret_file_base(key, value).is_some()
-                {
+                if is_aws_secret(ir, unit, key, value) {
                     continue;
                 }
                 env_parts.push(format!(
@@ -171,8 +169,9 @@ pub(super) fn ec2_box_section(ir: &ProjectIR) -> String {
 "#,
     );
     out.push_str(&format!(
-        "resource \"aws_security_group\" \"ec2_box\" {{\n  name   = {}\n  vpc_id = aws_vpc.main.id\n{ingress}\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 80\n    to_port     = 80\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"udp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n}}\n\n",
-        scoped_name(ir, "ec2-box", 255)
+        "resource \"aws_security_group\" \"ec2_box\" {{\n  name   = {}\n  vpc_id = aws_vpc.main.id\n{ingress}\n  egress {{\n    from_port   = 0\n    to_port     = 0\n    protocol    = \"-1\"\n    cidr_blocks = [var.vpc_cidr]\n  }}\n  egress {{\n    from_port   = 80\n    to_port     = 80\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}\n  egress {{\n    from_port   = 53\n    to_port     = 53\n    protocol    = \"udp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }}{}\n}}\n\n",
+        scoped_name(ir, "ec2-box", 255),
+        egress_blocks(ir, "ec2_box")
     ));
     let registries = ec2_registries(ir);
     let mut login = String::new();
