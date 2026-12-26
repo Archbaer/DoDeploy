@@ -1,0 +1,82 @@
+name: ecommerce
+services:
+  Store_Front.v2:
+    image: nginx:1.27@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    ports: ["8080:3000/tcp"]
+    environment:
+      PORT: "3000"
+      ORDERS_ENDPOINT: http://Orders_API:4001/api
+      CATALOG_HOST: 2catalog
+      CATALOG_PORT: "4002"
+      PAYMENTS_ENDPOINT: http://payments-api:4003
+      ALLOWED_ORIGINS: http://Orders_API:4001,http://2catalog:4002
+  Orders_API:
+    build: ./orders
+    image: shop/orders:1.0@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    expose: ["4001"]
+    environment:
+      PORT: "4001"
+      DATABASE_DSN: postgres://orders:SENTINEL_ORDERS@Orders_DB:5432/orders
+      REDIS_DSN: redis://Cart_Cache:6379/1
+      CATALOG_ENDPOINT: http://2catalog:4002/items
+      PAYMENTS_HOST: payments-api
+      PAYMENTS_PORT: "4003"
+      STRIPE_SECRET_KEY_FILE: /run/secrets/stripe
+    secrets: [stripe]
+    depends_on: [Orders_DB, Cart_Cache]
+  2catalog:
+    image: localhost:5000/shop/catalog@sha256:3333333333333333333333333333333333333333333333333333333333333333
+    expose: ["4002"]
+    environment:
+      PORT: "4002"
+      DATABASE_DSN: mysql://catalog:SENTINEL_CATALOG@Catalog.DB:3306/catalog
+      ORDERS_ENDPOINT: http://Orders_API:4001/stock
+      REDIS_DSN: redis://Queue_Redis:6379/2
+    depends_on: [Catalog.DB, Queue_Redis]
+  payments-api:
+    image: ghcr.io/example/payments:2.1@sha256:4444444444444444444444444444444444444444444444444444444444444444
+    expose: ["4003"]
+    environment:
+      PORT: "4003"
+      DATABASE_DSN: postgres://payments:SENTINEL_PAY@payments.example.com:15432/payments
+      PGHOST: payments.example.com
+      PGPORT: "15432"
+      STRIPE_SECRET_KEY: SENTINEL_STRIPE
+  fulfillment-notifications-worker-primary:
+    image: ghcr.io/example/worker:2.1@sha256:5555555555555555555555555555555555555555555555555555555555555555
+    labels:
+      dodeploy.role: worker
+    command: ["node", "worker.js"]
+    environment:
+      ORDERS_DB_HOST: Orders_DB
+      ORDERS_DB_PORT: "5432"
+      QUEUE_HOST: Queue_Redis
+      QUEUE_PORT: "6379"
+      ORDERS_ENDPOINT: http://Orders_API:4001/events
+      WORKER_TOKEN_FILE: /run/secrets/worker
+    secrets: [worker]
+  Orders_DB:
+    image: postgres:15@sha256:6666666666666666666666666666666666666666666666666666666666666666
+    ports: ["15432:5432"]
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_DB: orders
+      POSTGRES_PASSWORD: SENTINEL_ORDERS
+  Catalog.DB:
+    image: mysql:8.4@sha256:7777777777777777777777777777777777777777777777777777777777777777
+    ports: ["13306:3306"]
+    environment:
+      MYSQL_DATABASE: catalog
+      MYSQL_USER: catalog
+      MYSQL_PASSWORD: SENTINEL_CATALOG
+      MYSQL_ROOT_PASSWORD: SENTINEL_ROOT
+  Cart_Cache:
+    image: redis:7@sha256:8888888888888888888888888888888888888888888888888888888888888888
+    ports: ["16379:6379"]
+  Queue_Redis:
+    image: redis:7
+secrets:
+  stripe:
+    file: ./stripe.txt
+  worker:
+    file: ./worker.txt

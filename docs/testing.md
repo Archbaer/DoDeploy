@@ -30,6 +30,8 @@ DODEPLOY_REQUIRE_TERRAFORM=1 vitest run --config vitest.terraform.config.mjs
 
 `tests/terraform/production-shared.test.mjs` checks production minishop, HTTPS, multiple databases, secret redaction, naming collisions, and protected regeneration. `verifyTerraform` accepts optional `variables` overrides and Terraform test `assertions` for checking planned values. A real deployment to a disposable cloud account is still needed to verify cloud-specific behavior before a release.
 
+`tests/terraform/ecommerce.test.mjs` uses `tests/compose/fixtures/ecommerce.yaml` on every provider to check service and datastore connections, image digests, secret redaction, diagnostics, stable passwords, and rejected provider switches. It also verifies database TLS options, Compose aliases and interpolation, and delivery of Compose secrets and environment files.
+
 Invalid scenarios assert expected diagnostics and that no partial output (or a preserved unwritable target file) remains. The helper sets `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, no color, long timeouts (600s per test), and disables file parallelism because the shared provider cache is not concurrent-writer safe. Logs (`terraform-format.log`, `terraform-init.log`, `terraform-validation.json`, `terraform-test.log`) stay in each temporary output directory; CI uploads `terraform-junit.xml` and `/tmp/dodeploy-*` evidence artifacts.
 
 Terraform provider downloads need network access the first time unless cached (`TF_PLUGIN_CACHE_DIR` in CI). No cloud credentials are used and nothing is applied.

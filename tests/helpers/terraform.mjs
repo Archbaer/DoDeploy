@@ -163,6 +163,9 @@ export function verifyTerraform(dir, options) {
       }
     }
   }
+  if ("dodeploy_external_egress_cidrs" in values) {
+    values.dodeploy_external_egress_cidrs = {};
+  }
   for (const [name, value] of Object.entries(options.variables ?? {})) {
     if (!names.includes(name)) {
       throw new Error(`cannot override undeclared Terraform variable: ${name}`);
