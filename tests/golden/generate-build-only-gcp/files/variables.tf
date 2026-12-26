@@ -23,5 +23,10 @@ variable "db_password" {
 
 variable "api_image" {
   type        = string
+  nullable    = false
   description = "Full image URI for api (build from ./api and push to Artifact Registry)"
+  validation {
+    condition     = try(length(trimspace(var.api_image)) > 0 && !can(regex("[[:space:]]", var.api_image)) && !can(regex("^(localhost|127[.]0[.]0[.]1)([:/]|$)", var.api_image)), false)
+    error_message = "Supply a non-empty published image URI accessible to Cloud Run."
+  }
 }

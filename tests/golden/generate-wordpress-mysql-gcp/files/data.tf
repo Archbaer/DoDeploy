@@ -5,8 +5,20 @@ resource "google_sql_database_instance" "db" {
   database_version = "MYSQL_8_0"
 
   settings {
-    tier    = "db-f1-micro"
-    edition = "ENTERPRISE"
+    tier              = "db-f1-micro"
+    edition           = "ENTERPRISE"
+    availability_type = "ZONAL"
+
+    backup_configuration {
+      enabled                        = true
+      start_time                     = "03:00"
+      binary_log_enabled             = true
+      transaction_log_retention_days = 7
+      backup_retention_settings {
+        retained_backups = 7
+        retention_unit   = "COUNT"
+      }
+    }
 
     ip_configuration {
       ipv4_enabled    = false

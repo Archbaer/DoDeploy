@@ -21,3 +21,13 @@ variable "db_password" {
   description = "Root password for managed databases — set via TF_VAR_db_password or a secrets backend"
 }
 
+variable "api_api_token_ada25d0ab3ce_secret" {
+  type        = string
+  sensitive   = true
+  nullable    = false
+  description = "Secret for service api; set through TF_VAR_api_api_token_ada25d0ab3ce_secret"
+  validation {
+    condition     = try(length(var.api_api_token_ada25d0ab3ce_secret) > 0, false)
+    error_message = "Supply a non-empty secret value."
+  }
+}
