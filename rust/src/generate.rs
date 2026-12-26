@@ -238,6 +238,7 @@ fn generate_project_inner(
                     storage: Vec::new(),
                     network: NetworkIR::default(),
                     datastore_contracts: Vec::new(),
+                    external_services: Vec::new(),
                 }
             }
         },
@@ -334,6 +335,10 @@ fn generate_project_inner(
     );
     if !credential_errors.is_empty() {
         return Ok(error_outcome(Some(provider), credential_errors));
+    }
+
+    if from_spec {
+        diagnostics.extend(crate::validation::spec_cycle_warnings(&ir));
     }
 
     let loaded_settings = match crate::settings::load(

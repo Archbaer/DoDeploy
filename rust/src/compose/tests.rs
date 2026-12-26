@@ -216,20 +216,23 @@ fn secret_sentinels_and_healthcheck() {
     assert_eq!(app.secrets, vec!["API_TOKEN", "PASSWORD"]);
     assert!(normalized.diagnostics.is_empty());
 
-    let normalized = normalize_source(include_str!(
-        "../../../tests/compose/fixtures/edge/healthcheck.yaml"
-    ))
-    .unwrap();
+    let source = include_str!("../../../tests/compose/fixtures/edge/healthcheck.yaml");
+    let diagnostics = normalize_source(source).err().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+    assert_eq!(
+        diagnostics[0].message,
+        "service \"app\": cannot parse healthcheck interval; value omitted"
+    );
+
+    let valid = source.replace("interval: invalid", "interval: 30s");
+    let normalized = normalize_source(&valid).unwrap();
     let healthcheck = normalized.ir.compute[0].healthcheck.as_ref().unwrap();
     assert_eq!(healthcheck.command, vec!["CMD", "true"]);
     assert_eq!(healthcheck.interval_seconds, 30);
     assert_eq!(healthcheck.timeout_seconds, 5);
     assert_eq!(healthcheck.retries, 3);
-    assert_eq!(normalized.diagnostics.len(), 1);
-    assert_eq!(
-        normalized.diagnostics[0].message,
-        "service \"app\": cannot parse healthcheck interval \"invalid\"; using default 30s"
-    );
+    assert!(normalized.diagnostics.is_empty());
 }
 
 #[test]
@@ -316,7 +319,17 @@ services:
         normalized.ir.compute[1].build_context.as_deref(),
         Some("./ctx")
     );
-    assert!(normalized.diagnostics.is_empty());
+    assert_eq!(
+        normalized
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "service \"object\": unsupported Compose fields are ignored: \"build.dockerfile\", \"build.args\"",
+            "service \"list\": unsupported Compose field \"build.args\" is ignored",
+        ]
+    );
 
     let diagnostics = normalize_source(
         "services:\n  app:\n    image: nginx\n    build:\n      args:\n        FOO: .inf\n",
@@ -499,13 +512,16 @@ services:
         .collect();
     assert_eq!(keys, vec!["1", "2", "b"]);
 
-    let normalized = normalize_source(
+    let diagnostics = normalize_source(
         "services:\n  app:\n    image: nginx\n    environment:\n      null: value\n",
     )
+    .err()
     .unwrap();
-    let env = &normalized.ir.compute[0].env;
-    assert_eq!(env.get(""), Some(&"value".to_string()));
-    assert_eq!(env.len(), 1);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("invalid environment variable name \"\""))
+    );
 }
 
 #[test]
@@ -514,15 +530,18 @@ fn minishop_expose_contracts_and_app_topology() {
         "../../../tests/compose/fixtures/minishop.yaml"
     ))
     .unwrap();
-    assert_eq!(
-        normalized.diagnostics.len(),
-        3,
-        "{:?}",
-        normalized.diagnostics
-    );
+    let (unsupported, remaining): (Vec<_>, Vec<_>) = normalized
+        .diagnostics
+        .iter()
+        .partition(|diagnostic| diagnostic.message.contains(": unsupported Compose field"));
+    assert_eq!(unsupported.len(), 7, "{unsupported:?}");
+    assert!(unsupported.iter().all(|diagnostic| diagnostic.severity
+        == DiagnosticSeverity::Warning
+        && !diagnostic.is_manual_requirement()
+        && diagnostic.message.contains("\"restart\"")));
+    assert_eq!(remaining.len(), 3, "{:?}", normalized.diagnostics);
     assert!(
-        normalized
-            .diagnostics
+        remaining
             .iter()
             .all(|diagnostic| diagnostic.is_manual_requirement())
     );

@@ -16,6 +16,7 @@ pub(super) fn validate_compose(root: &Value, issues: &mut Vec<Issue>) -> Compose
                 services: Vec::new(),
                 volumes: None,
                 secrets: IndexSet::new(),
+                external_services: Vec::new(),
             };
         }
     };
@@ -111,11 +112,13 @@ pub(super) fn validate_compose(root: &Value, issues: &mut Vec<Issue>) -> Compose
     }
 
     let secrets = inputs::declared_secrets(root, issues);
+    let external_services = dependencies::external(root, issues);
     ComposeFile {
         name,
         services,
         volumes,
         secrets,
+        external_services,
     }
 }
 
@@ -175,9 +178,7 @@ pub(super) fn validate_service(
         .map(|value| validate_string_list_or_map(path, "depends_on", value, issues))
         .unwrap_or_default();
 
-    if let Some(value) = mapping.get("networks") {
-        validate_string_list_or_map(path, "networks", value, issues);
-    }
+    let networks = aliases::parse(path, mapping, issues);
 
     let healthcheck = mapping
         .get("healthcheck")
@@ -255,6 +256,7 @@ pub(super) fn validate_service(
         env_files,
         secret_mounts,
         custom_secret_permissions,
+        networks,
     }
 }
 
@@ -375,6 +377,14 @@ fn validate_port_field(
                 }
             }
             Value::Mapping(mapping) => {
+                if mapping
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::validation::unresolved_interpolation)
+                {
+                    // Interpolation already reported this unresolved port as a manual requirement.
+                    continue;
+                }
                 let target = mapping.get("target").and_then(number_value);
                 let Some(target) = target.filter(|value| is_js_integer(*value)) else {
                     issues.push(Issue::new(&item_path, "Invalid input"));

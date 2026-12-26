@@ -1114,6 +1114,23 @@ fn synthesized_secret(
     connections::synthesize(ir, unit, key, base, used_vars)
 }
 
+pub(crate) fn connection_state(
+    ir: &ProjectIR,
+    unit: &crate::ir::ComputeUnit,
+    key: &str,
+    value: &str,
+) -> (bool, Option<String>) {
+    let bindings = secret_bindings(ir, unit);
+    let effective = crate::providers::connections::effective_secret_name(unit, key);
+    if let Some(binding) = bindings.iter().find(|b| b.env_name == effective) {
+        return (binding.variable.is_some(), None);
+    }
+    if unit.secrets.contains(&key.to_string()) {
+        return (true, None);
+    }
+    (false, Some(connections::env_value(ir, unit, key, value)))
+}
+
 fn secret_bindings(ir: &ProjectIR, unit: &ComputeUnit) -> Vec<SecretBinding> {
     let mut used_secret_names = IndexSet::new();
     let mut used_vars = infrastructure::reserved_variables(ir);
@@ -2129,6 +2146,7 @@ mod tests {
                 ..NetworkIR::default()
             },
             datastore_contracts: Vec::new(),
+            external_services: Vec::new(),
         }
     }
 

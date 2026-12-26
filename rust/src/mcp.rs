@@ -140,7 +140,7 @@ fn dispatch(method: &str, params: Option<&Map<String, Value>>) -> Result<Value, 
 }
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "dodeploy_capabilities",
             "description": "Return DoDeploy's provider, option, and command capability manifest.",
@@ -193,7 +193,16 @@ fn tool_definitions() -> Value {
                 },
             },
         },
-    ])
+    ]);
+    if let Some(tools) = tools.as_array_mut() {
+        for tool in tools {
+            tool["inputSchema"]["additionalProperties"] = Value::Bool(false);
+            if let Some(spec) = tool["inputSchema"]["properties"].get_mut("spec") {
+                *spec = crate::spec::project_schema();
+            }
+        }
+    }
+    tools
 }
 
 fn resource_definition() -> Value {
@@ -240,6 +249,52 @@ fn call_tool(params: Option<&Map<String, Value>>) -> Result<Value, (i64, String)
             ));
         }
     };
+    let definitions = tool_definitions();
+    if let Some(tool) = definitions
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == name))
+        && let Some(properties) = tool["inputSchema"]["properties"].as_object()
+    {
+        let mut errors = Vec::new();
+        for key in args.keys() {
+            if !properties.contains_key(key) {
+                let hint = crate::spec::suggestion(key, properties.keys().map(String::as_str))
+                    .map(|candidate| format!("; did you mean \"{candidate}\"?"))
+                    .unwrap_or_else(|| {
+                        let allowed = properties.keys().cloned().collect::<Vec<_>>();
+                        if allowed.is_empty() {
+                            "; this tool accepts no arguments".to_string()
+                        } else {
+                            format!("; allowed arguments: {}", allowed.join(", "))
+                        }
+                    });
+                errors.push(format!(
+                    "unknown argument {}{hint}",
+                    serde_json::to_string(key).unwrap_or_default()
+                ));
+            }
+        }
+        if name == "dodeploy_generate"
+            && let Some(spec) = args.get("spec")
+            && spec.is_object()
+        {
+            errors.extend(
+                crate::spec::unknown_fields(spec)
+                    .into_iter()
+                    .map(|error| format!("invalid spec JSON: {error}")),
+            );
+        }
+        if !errors.is_empty() {
+            let command = name.strip_prefix("dodeploy_").unwrap_or(name);
+            return Ok(command_error(
+                command,
+                None,
+                "input",
+                errors.join("; "),
+                "input.invalid",
+            ));
+        }
+    }
     match name {
         "dodeploy_capabilities" => Ok(text_content(capabilities::manifest_json())),
         "dodeploy_analyze" => Ok(analyze_tool(args)),
@@ -330,6 +385,23 @@ fn analyze_tool(args: &Map<String, Value>) -> Value {
             return tool_error(result.to_json());
         }
     };
+    let mut analyzed = normalized.ir.clone();
+    analyzed.meta.provider = provider;
+    if provider != ProviderId::Aws && analyzed.meta.region == "us-east-1" {
+        analyzed.meta.region = match provider {
+            ProviderId::Gcp => "us-central1",
+            ProviderId::Azure => "eastus",
+            ProviderId::Aws => "us-east-1",
+        }
+        .to_string();
+    }
+    let errors = crate::validation::errors(provider, &analyzed);
+    if !errors.is_empty() {
+        let result = CommandResult::new("analyze", CommandStatus::Error)
+            .with_provider(Some(provider))
+            .with_diagnostics(mapped(&errors));
+        return tool_error(result.to_json());
+    }
     let recommendations = providers::recommendations(provider, &normalized.ir);
     let mut result = CommandResult::new("analyze", CommandStatus::Success)
         .with_provider(Some(provider))

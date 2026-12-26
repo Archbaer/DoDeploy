@@ -80,6 +80,7 @@ fn project(name: &str, compute: Vec<ComputeUnit>) -> ProjectIR {
         storage: Vec::new(),
         network,
         datastore_contracts: Vec::new(),
+        external_services: Vec::new(),
     }
 }
 

@@ -552,6 +552,7 @@ fn project_name_controls_resource_and_discovery_names() {
         storage: vec![],
         network: NetworkIR::default(),
         datastore_contracts: vec![],
+        external_services: Vec::new(),
     };
     assert!(errors(&render(&empty)).is_empty());
 }

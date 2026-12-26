@@ -51,6 +51,13 @@ fn normalize_with_base(
         .apply_merge()
         .map_err(|error| vec![parse_error(format!("invalid YAML: {error}"))])?;
 
+    let needed = interpolate::needs_interpolation(&document);
+    let mut interpolator = interpolate::Interpolator::new(base, needed)?;
+    interpolator.document(&mut document);
+    if !interpolator.errors.is_empty() {
+        return Err(interpolator.errors);
+    }
+
     let mut issues = Vec::new();
     let mut compose = validate_compose(&document, &mut issues);
     if !issues.is_empty() {
@@ -61,17 +68,56 @@ fn normalize_with_base(
     }
 
     let mut input_diagnostics = Vec::new();
-    inputs::load_env_files(&mut compose, base, &mut input_diagnostics)?;
+    inputs::load_env_files(
+        &mut compose,
+        base,
+        &mut interpolator,
+        &mut input_diagnostics,
+    )?;
+    let mut interpolation_diagnostics = std::mem::take(&mut interpolator.diagnostics);
+    interpolation_diagnostics.append(&mut input_diagnostics);
+    let mut input_diagnostics = interpolation_diagnostics;
     inputs::prepare_secrets(&mut compose, &mut input_diagnostics)?;
+    aliases::resolve(&mut compose, &mut input_diagnostics);
 
+    let mut dependency_errors = dependencies::check(&compose);
+    let mut check_diagnostics = Vec::new();
+    checks::check(&compose, &mut check_diagnostics);
+    check_diagnostics.extend(checks::additional_values(&document));
+    for diagnostic in check_diagnostics {
+        if diagnostic.severity == crate::ir::DiagnosticSeverity::Error {
+            dependency_errors.push(diagnostic);
+        } else {
+            input_diagnostics.push(diagnostic);
+        }
+    }
+    input_diagnostics.extend(checks::unsupported_fields(&document));
+    checks::remove_unresolved(&mut compose);
+    let external_services = compose.external_services.clone();
     let (ir, mut diagnostics) = normalize_compose(compose);
     input_diagnostics.append(&mut diagnostics);
     diagnostics = input_diagnostics;
+    if !dependency_errors.is_empty() {
+        diagnostics.extend(dependency_errors);
+        return Err(diagnostics);
+    }
     match ir {
         Some(mut ir) => {
+            ir.external_services = external_services;
+            for (service, key) in &interpolator.secret_environment {
+                if let Some(unit) = ir.compute.iter_mut().find(|unit| &unit.name == service)
+                    && unit.env.contains_key(key)
+                    && !unit.secrets.contains(key)
+                {
+                    unit.secrets.push(key.clone());
+                }
+            }
             let errors = crate::secret_detection::protect(&mut ir, DiagnosticStage::Normalize);
-            if !errors.is_empty() {
-                diagnostics.extend(errors);
+            diagnostics.extend(errors);
+            if diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == crate::ir::DiagnosticSeverity::Error)
+            {
                 return Err(diagnostics);
             }
             Ok(Normalized { ir, diagnostics })
@@ -80,9 +126,13 @@ fn normalize_with_base(
     }
 }
 
+mod aliases;
 mod build;
+mod checks;
 mod compat;
+mod dependencies;
 mod inputs;
+mod interpolate;
 mod normalize;
 mod schema;
 mod validate;

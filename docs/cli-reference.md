@@ -127,7 +127,7 @@ Note: `targets` lists explicit runtime-target choices currently modeled per prov
 dodeploy mcp
 ```
 
-Synchronous newline-delimited JSON-RPC 2.0 server over stdio. Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`. Tools: `dodeploy_capabilities`, `dodeploy_analyze`, `dodeploy_generate`, `dodeploy_doctor`. Resource: `dodeploy://capabilities`. Full schemas and examples are in [agent-guide.md](agent-guide.md).
+Synchronous newline-delimited JSON-RPC 2.0 server over stdio. Supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`. Tools: `dodeploy_capabilities`, `dodeploy_analyze`, `dodeploy_generate`, `dodeploy_doctor`. Resource: `dodeploy://capabilities`. Unknown tool arguments are rejected before execution. Full schemas and examples are in [agent-guide.md](agent-guide.md).
 
 ## JSON envelope (`CommandResult`)
 

@@ -29,7 +29,7 @@ pub(crate) fn is_secret_env(key: &str, value: &str) -> bool {
 
 /// Names that denote a credential value, as opposed to a path or a setting
 /// about credentials such as `password_file` or `token_type`.
-fn credential_name(name: &str) -> bool {
+pub(crate) fn credential_name(name: &str) -> bool {
     let mut normalized = String::with_capacity(name.len());
     let mut previous_lower = false;
     for ch in name.chars() {

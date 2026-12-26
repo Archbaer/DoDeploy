@@ -455,6 +455,17 @@ pub(super) struct EnvValue {
 }
 
 impl EnvValue {
+    pub(super) fn literal_text(&self) -> String {
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Literal(text) => out.push_str(text),
+                Part::Expr(_) => out.push('\0'),
+            }
+        }
+        out
+    }
+
     pub(super) fn literal(value: &str) -> Self {
         let mut out = Self::default();
         out.push_literal(value);

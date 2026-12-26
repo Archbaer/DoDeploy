@@ -5,6 +5,7 @@ pub(super) struct ComposeFile {
     pub(super) services: Vec<(String, ComposeService)>,
     pub(super) volumes: Option<IndexSet<String>>,
     pub(super) secrets: IndexSet<String>,
+    pub(super) external_services: Vec<String>,
 }
 
 pub(super) struct ComposeService {
@@ -25,6 +26,7 @@ pub(super) struct ComposeService {
     pub(super) env_files: Vec<inputs::EnvFile>,
     pub(super) secret_mounts: Vec<crate::ir::SecretMount>,
     pub(super) custom_secret_permissions: bool,
+    pub(super) networks: aliases::Networks,
 }
 
 pub(super) struct BuildSpec {

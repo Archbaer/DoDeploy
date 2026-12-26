@@ -185,11 +185,38 @@ fn strict_production_blocks_unsupported_workloads_and_secrets() {
         .to_string(),
     )
     .unwrap();
+    let (status, invalid) = run(&[
+        "generate",
+        "--spec",
+        spec.to_str().unwrap(),
+        "--provider",
+        "aws",
+        "--preview",
+        "--json",
+        "--strict-production",
+    ]);
+    assert_eq!(status, 1, "{invalid}");
+    assert!(
+        invalid["diagnostics"]
+            .to_string()
+            .contains("invalid environment variable name"),
+        "{invalid}"
+    );
+    assert!(!invalid.to_string().contains("SyntheticSecret"));
+    let mut valid: Value = serde_json::from_str(&fs::read_to_string(&spec).unwrap()).unwrap();
+    valid["compute"][1]["secrets"] = json!(["API_TOKEN"]);
+    fs::write(&spec, valid.to_string()).unwrap();
+
     for provider in ["aws", "azure", "gcp"] {
         if provider != "aws" {
             let mut value: Value =
                 serde_json::from_str(&fs::read_to_string(&spec).unwrap()).unwrap();
             value["meta"]["provider"] = json!(provider);
+            value["meta"]["region"] = json!(if provider == "gcp" {
+                "us-central1"
+            } else {
+                "eastus"
+            });
             value["compute"][1]
                 .as_object_mut()
                 .unwrap()
@@ -218,7 +245,6 @@ fn strict_production_blocks_unsupported_workloads_and_secrets() {
                 "{result}"
             );
             assert!(!deferred.contains("API_TOKEN"), "{deferred}");
-            assert!(deferred.contains("INVALID SECRET"), "{deferred}");
         }
     }
 }

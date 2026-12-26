@@ -110,6 +110,8 @@ Schema fields (camelCase JSON):
 
 The spec is not run through the Compose interview. Supply IDs/dependencies explicitly (`network.securityGroupRules` for dependency ingress, `network.serviceDiscovery` for discovery, `target` for AWS run targets). Renderer limitations still apply; see [providers.md](providers.md).
 
+See [Compose resolution and input validation](architecture.md#compose-resolution-and-input-validation) for interpolation, network aliases, external services, and validation rules.
+
 ## Preview, then write
 
 ```bash
@@ -256,6 +258,8 @@ Follow with the notification (no response):
 | `dodeploy_analyze` | `path` (required string), `provider` (`aws`\|`gcp`\|`azure`, default `aws`) | Text containing `analyze` envelope JSON. |
 | `dodeploy_generate` | `path` or `spec` (exactly one), optional `provider`, `budget`, `out`, `preview` (bool), `force` (bool), `strictProduction` (bool), `allowProviderChange` (bool), `region`, `previousOut`, `settings` | Text containing `generate` envelope JSON. `force` permits overwriting protected output files; `strictProduction` returns `isError: true` with the deferred result if manual requirements remain. Previews by default; writes only when non-empty `out` is supplied unless `preview: true`. Empty/whitespace `out` is rejected. |
 | `dodeploy_doctor` | optional `path` | Text containing `doctor` envelope JSON with `checks`. Critical failure returns `isError: true` with the envelope text. |
+
+Every tool schema sets `additionalProperties: false`, including nested ProjectIR objects. Unknown arguments are rejected before generating or writing, with a suggested correction when possible. Maps such as `env` still accept arbitrary variable names.
 
 Call `dodeploy_capabilities`:
 

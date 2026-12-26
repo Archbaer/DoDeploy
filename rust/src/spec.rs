@@ -41,6 +41,7 @@ const PROJECT: &[&str] = &[
     "storage",
     "network",
     "datastoreContracts",
+    "externalServices",
 ];
 
 fn join(path: &str, key: &str) -> String {
@@ -145,4 +146,59 @@ pub(crate) fn unknown_fields(value: &Value) -> Vec<String> {
         }
     }
     errors
+}
+
+fn closed_schema(fields: &[(&str, Value)]) -> Value {
+    let properties: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|(name, schema)| (name.to_string(), schema.clone()))
+        .collect();
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    })
+}
+
+fn simple_schema(fields: &[&str]) -> Value {
+    let properties: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|name| (name.to_string(), serde_json::json!({})))
+        .collect();
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    })
+}
+
+pub(crate) fn project_schema() -> Value {
+    use serde_json::json;
+    let list = |items: Value| json!({"type": "array", "items": items});
+    let mut compute = simple_schema(COMPUTE);
+    compute["properties"]["ports"] = list(simple_schema(PORT));
+    let mut health = simple_schema(HEALTH);
+    health["type"] = json!(["object", "null"]);
+    compute["properties"]["healthcheck"] = health;
+    compute["properties"]["secretMounts"] = list(simple_schema(SECRET_MOUNT));
+    compute["properties"]["env"] = json!({
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+    });
+    let mut network = simple_schema(NETWORK);
+    network["properties"]["securityGroupRules"] = list(simple_schema(RULE));
+    let mut project = closed_schema(&[
+        ("meta", simple_schema(META)),
+        ("compute", list(compute)),
+        ("datastores", list(simple_schema(DATASTORE))),
+        ("storage", list(simple_schema(STORAGE))),
+        ("network", network),
+        ("datastoreContracts", list(simple_schema(CONTRACT))),
+        (
+            "externalServices",
+            list(json!({"type": "string", "minLength": 1})),
+        ),
+    ]);
+    project["description"] = json!("ProjectIR JSON object");
+    project
 }

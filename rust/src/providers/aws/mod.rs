@@ -70,6 +70,42 @@ pub(crate) fn injects_runtime_secret(unit: &ComputeUnit, key: &str) -> bool {
     ) && injectable_runtime_secret(unit, key)
 }
 
+/// Secret environment entries that require the operator to supply a value.
+pub(crate) fn manual_secrets(ir: &ProjectIR) -> indexmap::IndexSet<(usize, String)> {
+    let mut result = indexmap::IndexSet::new();
+    for spec in secret_specs(ir) {
+        if spec.var_name.is_some() {
+            result.insert((spec.unit_idx, spec.env_name));
+        }
+    }
+    for (index, unit) in ir.compute.iter().enumerate() {
+        if !is_fargate_target(unit) {
+            for key in unit_secret_keys(unit) {
+                if !injects_runtime_secret(unit, key) {
+                    result.insert((index, effective_secret_name(unit, key).to_string()));
+                }
+            }
+        }
+    }
+    result
+}
+
+/// EC2 containers on the shared Docker network resolve each other's service aliases.
+pub(crate) fn docker_connection(ir: &ProjectIR, unit: &ComputeUnit, host: &str) -> bool {
+    uses_ec2_network(ir)
+        && unit.target == Some(ComputeTarget::Ec2)
+        && ir.compute.iter().any(|target| {
+            target.name == host
+                && target.target == Some(ComputeTarget::Ec2)
+                && target.kind != ComputeKind::Stateful
+        })
+}
+
+/// Return the literal portions of a translated AWS environment value.
+pub(crate) fn translated_literals(ir: &ProjectIR, index: usize, key: &str, value: &str) -> String {
+    translate_env(ir, &ir.compute[index], key, value).literal_text()
+}
+
 #[cfg(test)]
 mod tests;
 

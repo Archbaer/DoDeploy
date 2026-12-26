@@ -137,11 +137,9 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
         {
             let parsed = memory_to_mb(raw_memory);
             if parsed.is_none() {
-                diagnostics.push(Diagnostic::warning(
+                diagnostics.push(Diagnostic::error(
                     DiagnosticStage::Normalize,
-                    format!(
-                        "service \"{service_name}\": cannot parse memory limit \"{raw_memory}\""
-                    ),
+                    format!("service \"{service_name}\": cannot parse memory limit; value omitted"),
                 ));
             }
             memory_mb = parsed;
@@ -161,10 +159,10 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             if let Some(raw_interval) = &healthcheck.interval {
                 let parsed = duration_to_seconds(raw_interval);
                 if parsed.is_none() {
-                    diagnostics.push(Diagnostic::warning(
+                    diagnostics.push(Diagnostic::error(
                         DiagnosticStage::Normalize,
                         format!(
-                            "service \"{service_name}\": cannot parse healthcheck interval \"{raw_interval}\"; using default 30s"
+                            "service \"{service_name}\": cannot parse healthcheck interval; value omitted"
                         ),
                     ));
                 }
@@ -173,10 +171,10 @@ pub(super) fn normalize_compose(compose: ComposeFile) -> (Option<ProjectIR>, Vec
             if let Some(raw_timeout) = &healthcheck.timeout {
                 let parsed = duration_to_seconds(raw_timeout);
                 if parsed.is_none() {
-                    diagnostics.push(Diagnostic::warning(
+                    diagnostics.push(Diagnostic::error(
                         DiagnosticStage::Normalize,
                         format!(
-                            "service \"{service_name}\": cannot parse healthcheck timeout \"{raw_timeout}\"; using default 5s"
+                            "service \"{service_name}\": cannot parse healthcheck timeout; value omitted"
                         ),
                     ));
                 }
@@ -545,7 +543,26 @@ pub(super) fn to_port(
             protocol,
             host_ip,
         } => {
+            if matches!(published, Some(Published::Str(text)) if text.contains('-')) {
+                diagnostics.push(Diagnostic::manual_requirement(
+                    DiagnosticStage::Normalize,
+                    format!(
+                        "service \"{service_name}\": published port range for container port {target} is not supported and was skipped"
+                    ),
+                ));
+                return None;
+            }
+            if protocol.as_deref() == Some("sctp") {
+                diagnostics.push(Diagnostic::manual_requirement(
+                    DiagnosticStage::Normalize,
+                    format!(
+                        "service \"{service_name}\": SCTP port {target} is not supported and was skipped"
+                    ),
+                ));
+                return None;
+            }
             let published = published.as_ref().map(|value| match value {
+                Published::Str(text) if text.trim().is_empty() => f64::NAN,
                 Published::Str(text) => js_to_number(text),
                 Published::Num(number) => *number,
             });
@@ -576,10 +593,10 @@ pub(super) fn to_port(
         ComposePort::Short(text) => {
             let mut raw = text.trim().to_string();
             if raw.contains('-') {
-                diagnostics.push(Diagnostic::warning(
+                diagnostics.push(Diagnostic::manual_requirement(
                     DiagnosticStage::Normalize,
                     format!(
-                        "service \"{service_name}\": port range \"{raw}\" is not supported and was skipped"
+                        "service \"{service_name}\": port range is not supported and was skipped"
                     ),
                 ));
                 return None;
@@ -599,12 +616,19 @@ pub(super) fn to_port(
             let container_raw = last_parts.next().unwrap_or("");
             let protocol_raw = last_parts.next();
             let container = js_to_number(container_raw);
-            if !is_js_integer(container) {
-                diagnostics.push(Diagnostic::warning(
+            if protocol_raw == Some("sctp") {
+                diagnostics.push(Diagnostic::manual_requirement(
                     DiagnosticStage::Normalize,
                     format!(
-                        "service \"{service_name}\": cannot parse port \"{raw}\" and skipped it"
+                        "service \"{service_name}\": SCTP port is not supported and was skipped"
                     ),
+                ));
+                return None;
+            }
+            if !is_js_integer(container) {
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticStage::Normalize,
+                    format!("service \"{service_name}\": cannot parse port; value omitted"),
                 ));
                 return None;
             }

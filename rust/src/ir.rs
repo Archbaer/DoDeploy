@@ -467,6 +467,9 @@ pub struct ProjectIR {
     pub network: NetworkIR,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datastore_contracts: Vec<DatastoreContract>,
+    /// Services managed outside this project that may be referenced by dependencies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_services: Vec<String>,
 }
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;

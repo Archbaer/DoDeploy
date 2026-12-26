@@ -2,6 +2,7 @@ use crate::ir::{ProjectIR, Recommendation, RenderResult};
 
 pub mod aws;
 pub mod azure;
+mod connection_diagnostics;
 pub(crate) mod connection_options;
 pub(crate) mod connections;
 pub mod gcp;
@@ -41,6 +42,13 @@ pub fn render(provider: crate::ir::ProviderId, ir: &ProjectIR) -> RenderResult {
                 .collect(),
         };
     }
+    let validation_errors = crate::validation::errors(provider, ir);
+    if !validation_errors.is_empty() {
+        return RenderResult {
+            files: Default::default(),
+            diagnostics: validation_errors,
+        };
+    }
     let mut result = match provider {
         crate::ir::ProviderId::Aws => aws::render(ir),
         crate::ir::ProviderId::Gcp => gcp::render(ir),
@@ -49,5 +57,6 @@ pub fn render(provider: crate::ir::ProviderId, ir: &ProjectIR) -> RenderResult {
     result
         .diagnostics
         .extend(crate::secret_mounts::fallback_diagnostics(provider, ir));
+    connection_diagnostics::add(provider, ir, &mut result);
     result
 }

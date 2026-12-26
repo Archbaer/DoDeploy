@@ -333,6 +333,7 @@ mod tests {
             storage: Vec::new(),
             network: NetworkIR::default(),
             datastore_contracts: Vec::new(),
+            external_services: Vec::new(),
         }
     }
 

@@ -63,7 +63,7 @@ export const scenarios = [
   good("E11", "edge", "edge/escaped-env.yaml"),
   good("E12", "edge", "edge/secret-sentinels.yaml", ["aws", "gcp", "azure"]),
   bad("E13", "edge/sizing.yaml", "invalid compose file:"),
-  good("E14", "edge", "edge/healthcheck.yaml"),
+  bad("E14", "edge/healthcheck.yaml", "cannot parse healthcheck interval"),
   bad("E15", "edge/label-collision.yaml", "sanitize to Terraform label"),
   good("E16", "edge", "edge/commands.yaml"),
   good("E17", "edge", "edge/volume-forms.yaml", ["aws", "gcp", "azure"]),
@@ -74,6 +74,7 @@ export const scenarios = [
   good("E22", "edge", "edge/database-only.yaml", ["azure"]),
   bad("E23", undefined, "cannot read compose file:", "unreadable-input"),
   bad("E24", "single-web.yaml", "cannot create output directory:", "unwritable-output"),
+  good("E25", "edge", "edge/healthcheck-valid.yaml"),
 ];
 
 export function scenariosFor(provider) {

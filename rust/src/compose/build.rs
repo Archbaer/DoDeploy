@@ -314,5 +314,6 @@ pub(super) fn build_ir(
         storage,
         network,
         datastore_contracts,
+        external_services: Vec::new(),
     }
 }

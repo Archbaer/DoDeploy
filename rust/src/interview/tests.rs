@@ -19,6 +19,7 @@ fn interview_ir(name: &str) -> ProjectIR {
         storage: Vec::new(),
         network: NetworkIR::default(),
         datastore_contracts: Vec::new(),
+        external_services: Vec::new(),
     }
 }
 
@@ -30,6 +31,7 @@ fn compose_ir(name: &str) -> ProjectIR {
         storage: Vec::new(),
         network: NetworkIR::default(),
         datastore_contracts: Vec::new(),
+        external_services: Vec::new(),
     }
 }
 

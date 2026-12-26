@@ -9,6 +9,7 @@ use crate::ir::{
 use crate::providers::shared::{find_database_hints, resolve_database_version};
 
 mod runtime;
+pub(crate) use runtime::connection_states;
 
 #[cfg(test)]
 mod regression_tests;
@@ -867,6 +868,7 @@ mod tests {
                 ..NetworkIR::default()
             },
             datastore_contracts: Vec::new(),
+            external_services: Vec::new(),
         }
     }
 

@@ -48,7 +48,7 @@ describe("required Terraform scenario integration", () => {
     }
     expect(providers.length).toBeGreaterThan(0);
     expect(validCases).toHaveLength(37);
-    expect(invalidCases).toHaveLength(7);
+    expect(invalidCases).toHaveLength(8);
   });
   for (const provider of providers) {
     for (const scenario of scenariosFor(provider).filter(

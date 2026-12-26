@@ -35,7 +35,7 @@ pub fn parse_urls(value: &str) -> Vec<ParsedUrl<'_>> {
     urls
 }
 
-fn parse_raw_url(raw: &str) -> Option<ParsedUrl<'_>> {
+pub(crate) fn parse_raw_url(raw: &str) -> Option<ParsedUrl<'_>> {
     let scheme_end = raw.find("://")?;
     let scheme = &raw[..scheme_end];
     let rest = &raw[scheme_end + 3..];

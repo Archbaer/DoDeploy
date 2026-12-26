@@ -12,6 +12,7 @@ const rustBin = process.env.DODEPLOY_RUST_BIN ?? join(root, "rust/target/release
 const selected = process.env.DODEPLOY_TEST_PROVIDER;
 const mysqlIR = {
   ...dbIR,
+  compute: dbIR.compute.map((unit) => ({ ...unit, dependsOn: ["db"] })),
   datastores: [{ name: "db", engine: "mysql", version: "8.0.36-oraclelinux8", detected: true }],
   network: { ...dbIR.network, securityGroupRules: [{ from: "api", to: "db", port: 3306 }] },
 };

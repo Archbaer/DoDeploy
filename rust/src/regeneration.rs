@@ -536,6 +536,10 @@ pub(crate) fn preview_diffs(
 }
 
 fn redact(line: &str) -> String {
+    if crate::secret_detection::contains_credentials(line) {
+        let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+        return format!("{indent}[redacted]");
+    }
     let lower = line.to_ascii_lowercase();
     let sensitive = [
         "password",

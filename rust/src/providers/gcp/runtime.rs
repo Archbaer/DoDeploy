@@ -127,6 +127,39 @@ fn literal(value: &str) -> Template {
     t
 }
 
+pub(crate) fn connection_states(
+    ir: &ProjectIR,
+) -> IndexMap<(String, String), (bool, Option<String>)> {
+    let plan = Plan::new(ir);
+    let mut result = IndexMap::new();
+    for (name, unit) in &plan.units {
+        for (key, binding) in &unit.env {
+            let state = match binding {
+                Binding::Plain(template) => {
+                    let mut text = String::new();
+                    for (expression, value) in &template.parts {
+                        if *expression {
+                            text.push('\0');
+                        } else {
+                            text.push_str(value);
+                        }
+                    }
+                    (false, Some(text))
+                }
+                Binding::Secret(index) => {
+                    let secret = &plan.secrets[*index];
+                    (
+                        secret.variable.is_some(),
+                        secret.variable.is_none().then(|| secret.value.clone()),
+                    )
+                }
+            };
+            result.insert((name.clone(), key.clone()), state);
+        }
+    }
+    result
+}
+
 fn expression(value: impl Into<String>) -> Template {
     let mut t = Template::default();
     t.expr(value);

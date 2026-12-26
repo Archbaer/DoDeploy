@@ -38,7 +38,7 @@ DoDeploy records a service's Compose `secrets` in `compute[].secretMounts`, incl
 
 DoDeploy does not read the contents of Compose secret files; supply their values through the generated sensitive Terraform variables. A service secret mount that refers to an undeclared secret is an error. A legacy `*_FILE=/run/secrets/...` reference to an undeclared secret remains supported and produces a deferred item.
 
-`env_file` accepts a path or a list of paths and `{path, required, format}` objects. Relative paths are resolved beside the Compose file. Later files override earlier files, and the service's `environment` overrides all files. Loaded values receive the same secret detection as inline environment variables. Missing optional files are skipped; other unreadable files produce deferred items. Malformed files cause an error that reports the line number without the contents.
+`env_file` accepts a path or a list of paths and `{path, required, format}` objects. Relative paths are resolved beside the Compose file. Later files override earlier files, and the service's `environment` overrides all files. Loaded values receive the same secret detection as inline environment variables. Values are interpolated unless they are single-quoted or the file uses `format: raw`; see [Interpolation](architecture.md#interpolation). Missing optional files are skipped; other unreadable files produce deferred items. Malformed files cause an error that reports the line number without the contents.
 
 ## Generated Terraform defaults
 

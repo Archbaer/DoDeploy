@@ -12,6 +12,12 @@ fn project(compute: serde_json::Value) -> ProjectIR {
 fn render(ir: &ProjectIR, provider: ProviderId) -> RenderResult {
     let mut ir = ir.clone();
     ir.meta.provider = provider;
+    ir.meta.region = match provider {
+        ProviderId::Aws => "us-east-1",
+        ProviderId::Gcp => "us-central1",
+        ProviderId::Azure => "eastus",
+    }
+    .to_string();
     let result = dodeploy::providers::render(provider, &ir);
     assert!(
         !result

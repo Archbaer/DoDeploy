@@ -1022,6 +1022,7 @@ pub fn run_interview(
         storage,
         network,
         datastore_contracts: Vec::new(),
+        external_services: ir.external_services.clone(),
     };
     let issues = validate_interview_ir(&value);
     if !issues.is_empty() {

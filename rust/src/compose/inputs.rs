@@ -392,6 +392,7 @@ fn unescape_double(text: &str) -> String {
 pub(super) fn load_env_files(
     compose: &mut ComposeFile,
     base: Option<&Path>,
+    interpolator: &mut interpolate::Interpolator,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
@@ -400,6 +401,7 @@ pub(super) fn load_env_files(
             continue;
         }
         let mut merged: IndexMap<String, String> = IndexMap::new();
+        let mut sensitive_keys: IndexSet<String> = IndexSet::new();
         for file in std::mem::take(&mut service.env_files) {
             let label = format!("service {}: env_file {}", q(name), q(&file.path));
             let Some(base) = base else {
@@ -436,17 +438,34 @@ pub(super) fn load_env_files(
             for entry in entries {
                 match entry.value {
                     Some(value) => {
-                        if !entry.literal
-                            && value.contains('$')
-                            && !service.environment.contains_key(&entry.key)
+                        let (value, sensitive) = if !entry.literal && value.contains('$') {
+                            let location = format!("{label}: variable {}", q(&entry.key));
+                            let overridden = service.environment.contains_key(&entry.key);
+                            interpolator.env_file_value(
+                                &value,
+                                &merged,
+                                &sensitive_keys,
+                                &location,
+                                overridden,
+                            )
+                        } else {
+                            (value, false)
+                        };
+                        if sensitive {
+                            sensitive_keys.insert(entry.key.clone());
+                        } else {
+                            sensitive_keys.shift_remove(&entry.key);
+                        }
+                        merged.insert(entry.key, value);
+                    }
+                    None if interpolator.lookup(&entry.key).is_some() => {
+                        let value = interpolator.lookup(&entry.key).unwrap_or_default();
+                        if crate::secret_detection::credential_name(&entry.key)
+                            || crate::secret_detection::contains_credentials(&value)
                         {
-                            diagnostics.push(Diagnostic::manual_requirement(
-                                DiagnosticStage::Normalize,
-                                format!(
-                                    "{label}: variable {} contains an unresolved interpolation expression; set a resolved value in environment",
-                                    q(&entry.key)
-                                ),
-                            ));
+                            sensitive_keys.insert(entry.key.clone());
+                        } else {
+                            sensitive_keys.shift_remove(&entry.key);
                         }
                         merged.insert(entry.key, value);
                     }
@@ -462,11 +481,17 @@ pub(super) fn load_env_files(
                 }
             }
         }
+        for key in sensitive_keys {
+            if !service.environment.contains_key(&key) {
+                interpolator.secret_environment.insert((name.clone(), key));
+            }
+        }
         for (key, value) in std::mem::take(&mut service.environment) {
             merged.insert(key, value);
         }
         service.environment = reorder_js_keys(merged);
     }
+    errors.append(&mut interpolator.errors);
     if errors.is_empty() {
         Ok(())
     } else {
