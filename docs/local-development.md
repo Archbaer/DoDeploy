@@ -43,7 +43,7 @@ A `lefthook.yml` pre-commit hook runs `npx biome ci .` when lefthook hooks are i
 cd rust
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked            # currently 163 tests
+cargo test --locked            # 272 tests
 cargo llvm-cov --locked --all-targets --fail-under-lines 80 --summary-only   # if cargo-llvm-cov is installed
 cargo build --release --locked
 cargo deny check advisories bans sources licenses   # if cargo-deny is installed
@@ -99,4 +99,4 @@ The script measures `--version` startup and small-fixture `generate` (temp outpu
 - npm dependency versions are exact; changing one requires updating `package-lock.json` and passing `check:versions`/`check:engines`.
 - If output JSON or generated HCL changes intentionally, update goldens only after reviewing exact diffs and keep the Rust golden runner passing.
 - Keep changes local-only: no cloud SDK/HTTP calls, no auto-provisioning, and no secrets in generated env blocks or fixtures beyond synthetic test sentinels.
-- Do not edit `docs/rust-rewrite-plan.md` during feature work; the Rust cutover targets version 0.5.0 (not 1.0.0), while macOS signing/notarization and optional Homebrew tap automation remain caveats.
+- `docs/rust-rewrite-plan.md` is a historical design note; do not edit it during feature work. Current implementation and release details live in the current documents listed in `docs/README.md`.

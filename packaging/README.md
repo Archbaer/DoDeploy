@@ -21,7 +21,7 @@ The npm wrapper package (`bin/dodeploy.js`) bundles the four binaries under `ven
 
 Build matrix:
 
-- `macos-15` -> `aarch64-apple-darwin` (native)
+- `macos-26` -> `aarch64-apple-darwin` (native)
 - `macos-15-intel` -> `x86_64-apple-darwin` (native)
 - `ubuntu-22.04` -> `x86_64-unknown-linux-musl` (via `cross`)
 - `ubuntu-22.04` -> `aarch64-unknown-linux-musl` (via `cross`)
@@ -38,7 +38,7 @@ brew trust archbaer/tap   # Homebrew 7+ (skip on older Homebrew)
 brew install dodeploy
 ```
 
-`Archbaer/homebrew-tap` exists and `Formula/dodeploy.rb` is published for 0.5.0. If `HOMEBREW_TAP_TOKEN` is unset, the formula remains a GitHub Release asset and must be copied into the tap manually. The formula installs the prebuilt binary (`bin.install "dodeploy"`), tests `dodeploy --version`, and has no source-build fallback or bottles.
+`Archbaer/homebrew-tap` exists and `Formula/dodeploy.rb` is published for 0.6.0. If `HOMEBREW_TAP_TOKEN` is unset, the formula remains a GitHub Release asset and must be copied into the tap manually. The formula installs the prebuilt binary (`bin.install "dodeploy"`), tests `dodeploy --version`, and has no source-build fallback or bottles.
 
 ### Signing
 

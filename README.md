@@ -73,51 +73,16 @@ Interactive TTY cancellation (Ctrl+C/Escape) exits `130`. Non-TTY plain intervie
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 163 Rust tests pass. |
-| Rust distribution (0.6.0) | Primary release | `release-rust.yml` builds macOS/Linux binaries, publishes GitHub Release assets, the npm wrapper (`@archbaer/dodeploy`), and Homebrew formula; `install.sh` serves curl installs. The current source version is 0.6.0; the previously published release is 0.5.0, available through GitHub Releases, npm, GitHub Packages, and Homebrew; macOS Developer ID signing/notarization remains pending. |
+| Rust CLI (`rust/`) | Primary implementation | `dodeploy` binary: `analyze`, `generate`, `doctor`, `capabilities`, `mcp`; adds spec/preview, capability manifest, NDJSON interview, MCP, and hardened input/provider handling. 78 frozen golden cases and 272 Rust tests pass. |
+| Rust distribution (0.6.0) | Current published release | [v0.6.0](https://github.com/Archbaer/DoDeploy/releases/tag/v0.6.0) is available through GitHub Releases, npm (`@archbaer/dodeploy`), GitHub Packages, Homebrew, and `install.sh`. `release-rust.yml` builds and publishes all four macOS/Linux binaries. macOS Developer ID signing/notarization and Linux binary signing remain pending. |
 | Terraform verification | In CI | Strict `terraform fmt`, `init -backend=false`, `validate`, and mocked `terraform test` plan for AWS, GCP, and Azure on Terraform 1.9.8. Mock plans do not deploy. |
 | Deferred runtime work | Explicit `TODO(dodeploy)` | Stateful VMs, persistent volume mounts, managed MongoDB on GCP/Azure, extra public routes, and automated image build/push. AWS/GCP/Azure render provider secret injection and container registries; application auth/WAF and ACM certificate selection remain manual. |
 
 **Stack:** Release binary: Rust 2024 (`clap`, `cliclack`, `serde`, `indexmap`, `yaml_serde`, `tempfile`), synchronous stdio MCP server with no async runtime. Node.js ≥ 22.12 runs the npm wrapper, repository scripts, Biome, and the Vitest Terraform suite. Generated HCL targets Terraform providers `hashicorp/aws ~> 5.0`, `hashicorp/google ~> 6.0`, or `hashicorp/azurerm ~> 4.0`.
 
-## Quick start
-
-### Install the Rust CLI
-
-```bash
-# Homebrew (macOS/Linux)
-brew tap archbaer/tap
-brew trust archbaer/tap   # Homebrew 7+ (skip on older Homebrew)
-brew install dodeploy
-
-# POSIX installer: macOS arm64/x86_64 and Linux musl x86_64/aarch64.
-# Verifies SHA-256, installs to ~/.local/bin by default, never invokes sudo.
-curl -fsSL https://raw.githubusercontent.com/Archbaer/DoDeploy/main/install.sh | sh
-
-# npm wrapper (bundles platform binary; no Node runtime needed after install)
-npx @archbaer/dodeploy@latest doctor docker-compose.yaml
-
-# From source
-(cd rust && cargo build --release --locked)
-rust/target/release/dodeploy capabilities --json
-```
-
-Run:
-
-```bash
-dodeploy doctor docker-compose.yaml
-dodeploy analyze docker-compose.yaml --provider aws
-dodeploy generate docker-compose.yaml --provider aws --no-interview
-cd dodeploy-infra && terraform init && terraform plan
-```
-
-`generate` is interactive by default; pass `--no-interview` (and `--provider aws|gcp|azure`) for scripts. Omit the Compose path to start from the interview.
-
-macOS Developer ID signing/notarization and Linux binary signing are not implemented. Integrity relies on checksums, GitHub artifact attestations, and release provenance. See [Install](docs/install.md).
-
 ## What it generates
 
-By default `generate` writes six Terraform files to `dodeploy-infra/`: `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`, `data.tf`, and `outputs.tf`, plus `.dodeploy-manifest.json` to track generated content. See [Upgrading to 0.6.0](docs/upgrading-to-0.6.0.md) before regenerating an existing deployment. AWS additionally emits `ec2.tf` or `apprunner.tf` when those targets are used. Preview mode renders the same map without creating the output directory.
+By default `generate` writes six Terraform files to `dodeploy-infra/`: `providers.tf`, `variables.tf`, `network.tf`, `compute.tf`, `data.tf`, and `outputs.tf`, plus `.dodeploy-manifest.json` to track generated content. For safe regeneration and persistent settings, see [Generated Terraform](docs/generated-terraform.md#write-preview-and-error-behavior) and [Persistent upgrade settings](docs/persistent-settings.md). AWS additionally emits `ec2.tf` or `apprunner.tf` when those targets are used. Preview mode renders the same map without creating the output directory.
 
 | Workload | AWS | GCP | Azure |
 | --- | --- | --- | --- |
@@ -145,8 +110,8 @@ A recommendation does not imply every provider emits the resource: AWS/Azure ren
 ## Security invariants
 
 - DoDeploy does not call cloud APIs, read cloud credentials, or apply Terraform.
-- Generated environment blocks keep secret keys (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) out of plain environment values. AWS uses Secrets Manager + ECS secrets/IAM; Azure uses Container Apps secrets; on AWS and Azure, `_FILE` entries are translated to their base env/DSN variable (verify the app supports it). GCP uses Secret Manager and mounts secret files; see [GCP deployments](docs/gcp.md).
-- `db_password` and `redis_password` are required sensitive Terraform variables with no defaults. AWS RDS is private with reconciled username/database, ElastiCache uses TLS/AUTH, and Azure Flexible Server uses a delegated subnet/private DNS and VNet-integrated Container Apps environment with `public_network_access_enabled = false`.
+- Generated environment blocks keep secret keys (`PASS`, `SECRET`, `TOKEN`, `KEY`, `URL`, `CRED`) out of plain environment values. AWS uses Secrets Manager + ECS secrets/IAM; Azure uses Container Apps secrets; on AWS Fargate and Azure, legacy `_FILE` entries are translated to their base env/DSN variable with a deferred item (verify the app supports it). EC2 and GCP mount supported secret files; see [Compose secrets](docs/security.md#compose-secrets-and-environment-files).
+- Database and Redis password variables are required sensitive Terraform inputs with no defaults; mappings stay stable across regeneration. AWS RDS is private with reconciled username/database, ElastiCache uses TLS/AUTH, and Azure Flexible Server uses a delegated subnet/private DNS and VNet-integrated Container Apps environment with public network access disabled.
 - Generated object storage uses private-oriented defaults: S3 public access block, GCS uniform bucket-level access, Azure private containers (no public IAM policy is added).
 - Release installers verify SHA-256 before extracting and never invoke `sudo`; CI runs OSV, `cargo-deny`, and npm audit gates.
 - Gaps: stateful VMs, persistent mounts, automated image build/push, and application-level auth/WAF remain manual or deferred; review generated IAM, network, and production controls before applying.

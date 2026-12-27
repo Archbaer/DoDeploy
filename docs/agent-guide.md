@@ -330,6 +330,6 @@ Resource list contains only `dodeploy://capabilities` (`name: "capabilities"`, `
 ## Guardrails and caveats
 
 - Treat generated output as code to review. Do not run `terraform apply` without human approval and a reviewed plan.
-- Never place secret values in a spec's `env` if you plan to share the spec or preview. AWS/GCP/Azure render secret-named env keys via provider secret stores/references (or TODO for unsupported App Runner/EC2 secret names), but non-secret env values are inlined into HCL and preview/JSON results can contain them. Use `secrets` for key names only and wire real values externally.
+- Never place secret values in a spec's `env` if you plan to share the spec or preview. AWS/GCP/Azure deliver declared secrets through provider secret stores, environment references, or file mounts and report manual requirements where needed, but non-secret env values are inlined into HCL and preview/JSON results can contain them. Use `secrets` for key names only and wire real values externally.
 - Respect `TODO(dodeploy)` comments, `deferred` entries, and non-error `diagnostics` (warnings/info). A `status: "success"` does not mean every runtime detail is implemented.
-- Rust is the implementation and 0.6.0 release distribution; TypeScript oracle is retired. The previously published npm release is `0.5.0`; `0.6.0` has not been published. See [install.md](install.md) for release assets and Homebrew tap setup.
+- Rust is the implementation and **0.6.0 is the current published release** on GitHub Releases, npm, GitHub Packages, and Homebrew; the TypeScript oracle is retired. See [install.md](install.md) for downloads, release assets, and Homebrew tap setup.

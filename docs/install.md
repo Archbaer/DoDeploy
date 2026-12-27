@@ -1,6 +1,6 @@
 # Install
 
-DoDeploy 0.6.0 is the Rust CLI package version. Install with Homebrew, the POSIX installer, the npm wrapper, or from source. The previously published release is `v0.5.0`; until 0.6.0 is published, build 0.6.0 from source. See [Upgrading to 0.6.0](upgrading-to-0.6.0.md) before regenerating an existing deployment.
+DoDeploy **0.6.0** is the current published Rust CLI release. Install it with Homebrew, the POSIX installer, the npm wrapper, or [GitHub Release assets](https://github.com/Archbaer/DoDeploy/releases/tag/v0.6.0). Source builds use version 0.6.0 as well. For safe regeneration of existing output, see [Persistent upgrade settings](persistent-settings.md).
 
 | Channel | Command / artifact |
 | --- | --- |
@@ -21,7 +21,7 @@ brew install dodeploy
 dodeploy --version
 ```
 
-The formula installs the prebuilt tarball from the matching GitHub Release. It has no source-build fallback or bottles. Homebrew 7+ refuses untrusted third-party taps by default: run `brew trust archbaer/tap` before install; older Homebrew can skip it. `release-rust.yml` updates `Archbaer/homebrew-tap` automatically when `HOMEBREW_TAP_TOKEN` is configured; 0.5.0 formula is published. Otherwise copy `dodeploy.rb` from the release into the tap manually.
+The formula installs the prebuilt tarball from the matching GitHub Release. It has no source-build fallback or bottles. Homebrew 7+ refuses untrusted third-party taps by default: run `brew trust archbaer/tap` before install; older Homebrew can skip it. `release-rust.yml` updates `Archbaer/homebrew-tap` automatically when `HOMEBREW_TAP_TOKEN` is configured; the 0.6.0 formula is published. Otherwise copy `dodeploy.rb` from the release into the tap manually.
 
 ## POSIX installer (`install.sh`)
 
@@ -63,7 +63,7 @@ npm install -g @archbaer/dodeploy
 dodeploy --version
 ```
 
-The Rust wrapper package `@archbaer/dodeploy@0.6.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. `0.5.0` published to npmjs as `latest` with provenance using the package-scoped `NPM_TOKEN` fallback while npm rejects immutable GitHub OIDC subjects (npm/cli#9969); Trusted Publishing/OIDC remains configured for future releases, and GitHub Packages uses the workflow token. Old `0.3.2` remains addressable by explicit version.
+The Rust wrapper package `@archbaer/dodeploy@0.6.0` wraps the Rust binaries (`bin/dodeploy.js` selects `vendor/<target>/dodeploy`); it has no runtime npm dependencies. **0.6.0 is `latest` on npmjs**, published with provenance, and is also published to GitHub Packages. npm Trusted Publishing/OIDC remains configured, with the package-scoped `NPM_TOKEN` fallback retained while npm rejects immutable GitHub OIDC subjects (npm/cli#9969). Old versions remain addressable by explicit version.
 
 ## Rust from source
 
@@ -116,5 +116,5 @@ Generated configurations target Terraform providers `hashicorp/aws ~> 5.0`, `has
 | `--json requires --no-interview` | Plain JSON envelope cannot be combined with an interactive interview. Add `--no-interview` (and provider for Compose) or use `--protocol ndjson --json`. |
 | Installer says no checksum for asset | The release lacks `SHA256SUMS` or an asset for the detected target/platform; unsupported OS/arch exits with a message. |
 | `terraform` missing in `doctor` | Advisory only; generation works, but install Terraform to initialize/plan HCL. |
-| Homebrew formula not found | Tap update requires `HOMEBREW_TAP_TOKEN` (configured for 0.5.0); use the release asset (`dodeploy.rb`) or the installer/npm wrapper. |
+| Homebrew formula not found | Automatic tap updates require `HOMEBREW_TAP_TOKEN`. The 0.6.0 formula is published; use it from the tap or release asset (`dodeploy.rb`), or use the installer/npm wrapper. |
 | Homebrew 7 refuses tap | Run `brew trust archbaer/tap`, then install again. |

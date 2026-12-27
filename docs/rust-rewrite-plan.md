@@ -1,6 +1,6 @@
 # DoDeploy Rust Rewrite Plan
 
-**Status:** Historical plan (written 2026-12-15). The TypeScript oracle has been retired and Rust is the sole implementation; next release version is 0.5.0 (not 1.0.0), while `schemaVersion` remains `1.0`.
+**Status:** Historical plan (written 2026-12-15) for the completed Rust cutover. The TypeScript oracle has been retired, Rust is the sole implementation, and the current published release is 0.6.0. Version targets in this plan refer to that historical cutover; `schemaVersion` remains `1.0`.
 **Goal:** Replace the TypeScript CLI with one fast, low-overhead Rust binary whose primary interfaces are the human terminal, the `dodeploy` CLI, JSON/NDJSON, and MCP. Preserve current generation correctness while making the tool first-class for LLM agents.
 
 ## 1. Principles
